@@ -27,7 +27,7 @@ jobs:
           git fetch origin --tags --prune --force
           git checkout -B "$RELEASE_SOURCE_BRANCH" "origin/$RELEASE_SOURCE_BRANCH"
 
-          LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
           if [ -z "$LATEST" ]; then
             echo "No existing semver tags found — aborting."
             exit 1
