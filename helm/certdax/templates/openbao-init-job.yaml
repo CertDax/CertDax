@@ -41,6 +41,8 @@ spec:
     spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ include "certdax.openbaoBootstrapSAName" . }}
+      securityContext:
+        {{- toYaml (omit .Values.podSecurityContext "sysctls") | nindent 8 }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -49,6 +51,8 @@ spec:
         - name: init
           image: {{ include "certdax.appImage" (dict "image" .Values.backend.image "root" .) | quote }}
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           env:
             # Talk to pod-0 directly via the headless service which
             # has publishNotReadyAddresses=true. The regular Service
