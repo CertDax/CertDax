@@ -1,5 +1,16 @@
 # Changelog
 
+## v7.4.4 — 2026-12-18
+
+### 🏗️ Chores & maintenance
+- ci: avoid SIGPIPE (exit 141) in tag lookups under pipefail (7a9257f)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.4.3...v7.4.4)
+
+---
+
+
 ## v7.4.2 — 2026-11-20
 
 ### 🏗️ Chores & maintenance
