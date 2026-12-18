@@ -21,10 +21,18 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # Runs as the image's postgres user (uid 70 on -alpine) from the start
+      # instead of root + gosu, so the pod meets the "restricted" Pod
+      # Security Standard. fsGroup makes the volume writable for it; the
+      # image's entrypoint resets PGDATA itself to 0700 on every start.
+      securityContext:
+        {{- toYaml .Values.postgresql.podSecurityContext | nindent 8 }}
       containers:
         - name: postgresql
           image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
           imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.postgresql.securityContext | nindent 12 }}
           ports:
             - name: tcp-postgresql
               containerPort: 5432

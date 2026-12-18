@@ -34,6 +34,8 @@ spec:
         runAsUser: 100
         runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       terminationGracePeriodSeconds: 30
       {{- with .Values.openbao.affinity }}
       affinity:
@@ -81,6 +83,8 @@ spec:
         - name: migrate-storage
           image: "{{ .Values.openbao.image.repository }}:{{ .Values.openbao.image.tag }}"
           imagePullPolicy: {{ .Values.openbao.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command:
             - /bin/sh
             - -c
@@ -131,6 +135,8 @@ spec:
         - name: openbao
           image: "{{ .Values.openbao.image.repository }}:{{ .Values.openbao.image.tag }}"
           imagePullPolicy: {{ .Values.openbao.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command:
             - /bin/sh
             - -c
@@ -205,6 +211,8 @@ spec:
         - name: unseal-watcher
           image: "{{ $autoUnsealImage.repository | default .Values.utilityImage.repository }}:{{ $autoUnsealImage.tag | default .Values.utilityImage.tag }}"
           imagePullPolicy: {{ $autoUnsealImage.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command:
             - /bin/sh
             - -c
@@ -254,9 +262,7 @@ spec:
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
           command: ["python", "-m", "app.services.openbao_audit"]
           securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
+            {{- toYaml .Values.securityContext | nindent 12 }}
           env:
             {{- include "certdax.databaseEnv" . | nindent 12 }}
             - name: OPENBAO_AUDIT_LOG_PATH

@@ -29,6 +29,8 @@ spec:
         - name: wait-for-postgresql
           image: {{ include "certdax.utilityImage" . | quote }}
           imagePullPolicy: {{ .Values.utilityImage.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command:
             - sh
             - -c
@@ -42,6 +44,8 @@ spec:
         - name: wait-for-vault
           image: {{ include "certdax.utilityImage" . | quote }}
           imagePullPolicy: {{ .Values.utilityImage.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command:
             - sh
             - -c
@@ -65,6 +69,8 @@ spec:
         - name: wait-for-vault
           image: {{ include "certdax.utilityImage" . | quote }}
           imagePullPolicy: {{ .Values.utilityImage.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command:
             - sh
             - -c

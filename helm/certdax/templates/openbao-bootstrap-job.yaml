@@ -25,10 +25,14 @@ spec:
     spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ include "certdax.openbaoBootstrapSAName" . }}
+      securityContext:
+        {{- toYaml (omit .Values.podSecurityContext "sysctls") | nindent 8 }}
       containers:
         - name: bootstrap
           image: {{ include "certdax.appImage" (dict "image" .Values.backend.image "root" .) | quote }}
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           command: ["python", "-m", "app.bootstrap.vault"]
           env:
             - name: VAULT_ADDR
