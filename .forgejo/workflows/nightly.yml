@@ -193,7 +193,7 @@ jobs:
                   git checkout -B ci-nightly-rebuild "origin/${SRC_BRANCH}"
 
                   git fetch origin --tags --prune --force || true
-                  LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+                  LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
                   VERSION="${LATEST_TAG#v}"
                   if [ -z "$VERSION" ] || [ "$VERSION" = "$LATEST_TAG" ]; then
                     VERSION="0.0.0"
@@ -273,7 +273,7 @@ jobs:
                   git remote set-url origin "https://oauth2:${FORGEJO_TOKEN}@${FORGEJO_SERVER_URL#https://}/${CI_PROJECT_PATH}.git"
                   git fetch origin --tags --prune --force
 
-                  LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+                  LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
                   if [ -n "$LATEST" ]; then
                     MAJOR=$(echo "${LATEST#v}" | cut -d. -f1)
                     MINOR=$(echo "${LATEST#v}" | cut -d. -f2)

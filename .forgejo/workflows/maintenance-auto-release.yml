@@ -34,7 +34,7 @@ jobs:
           git fetch origin --tags --prune --force
           git checkout -B "$RELEASE_SOURCE_BRANCH" "origin/$RELEASE_SOURCE_BRANCH"
 
-          LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
           if [ -z "$LATEST" ]; then
             echo "No existing semver tags; skipping auto-release."
             exit 0
@@ -64,7 +64,7 @@ jobs:
           # contains a CI skip marker anywhere (subject or body). The develop
           # head is often a bot commit marked that way, so tag a fresh empty
           # commit instead. Its message must not quote a marker either.
-          if git log -1 --format=%B HEAD | grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]'; then
+          if git log -1 --format=%B HEAD | grep -iE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' >/dev/null; then
             git commit --allow-empty -m "chore(release): ${NEW}" \
               -m "Release commit for the automated ${NEW} tag; the previous head carries a CI skip marker."
             PUSH_BRANCH="HEAD:refs/heads/${RELEASE_SOURCE_BRANCH}"

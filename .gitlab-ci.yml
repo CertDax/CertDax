@@ -402,7 +402,7 @@ rebuild-images:
   script:
     - |
       set -eu
-      LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+      LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
       if [ -z "$LATEST" ]; then
         echo "No existing semver tags found — aborting."
         exit 1
@@ -2056,7 +2056,7 @@ nightly-cve-patch-check:
               docker buildx inspect --bootstrap
 
               git fetch origin --tags --prune || true
-              LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+              LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
               VERSION="${LATEST_TAG#v}"
               if [ -z "$VERSION" ] || [ "$VERSION" = "$LATEST_TAG" ]; then
                 VERSION="0.0.0"
@@ -2143,7 +2143,7 @@ nightly-cve-patch-check:
               git remote set-url origin "https://oauth2:${GITLAB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
               git fetch origin --tags --prune
 
-              LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+              LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | sed -n 1p)
               if [ -n "$LATEST" ]; then
                 MAJOR=$(echo "${LATEST#v}" | cut -d. -f1)
                 MINOR=$(echo "${LATEST#v}" | cut -d. -f2)
