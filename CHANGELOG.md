@@ -1,5 +1,16 @@
 # Changelog
 
+## v7.5.0 — 2026-12-18
+
+### ✨ Features
+- feat(helm): comply with Pod Security Standard "restricted" (8847d21)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.4.4...v7.5.0)
+
+---
+
+
 ## v7.4.4 — 2026-12-18
 
 ### 🏗️ Chores & maintenance
