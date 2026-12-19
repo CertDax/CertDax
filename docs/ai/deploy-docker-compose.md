@@ -34,7 +34,7 @@ Ask the user for anything you cannot determine yourself:
 |-------|---------|----------|
 | Install directory | `/opt/certdax` | Repository checkout, `.env`, snapshots |
 | Public hostname of the dashboard | — | `FRONTEND_HOSTNAME`, agent mTLS certificate |
-| Behind an existing TLS reverse proxy (nginx, Apache, HAProxy, Traefik)? | no | `BEHIND_REVERSE_PROXY` |
+| How the dashboard is reached: behind the user's TLS reverse proxy (nginx, Apache, HAProxy, Traefik; recommended) or directly (LAN/test only) | reverse proxy | `BEHIND_REVERSE_PROXY`, `MTLS_ONLY_LISTENER` |
 | Stream proxy (TLS pass-through) in front of the agent port? | no | `STREAM_PROXY_ENABLED` |
 | CertDax version to run | `latest` | `CERTDAX_VERSION` (for example `v7.5.0`) |
 | One-click updates from the web UI? | no | `updater` compose profile |
@@ -86,16 +86,37 @@ writes `.env`. It never overwrites an existing `.env`. Its questions only
 appear on an interactive terminal, so as an agent you set the remaining
 values yourself by editing `.env`:
 
-- Always: `FRONTEND_HOSTNAME=<public hostname>`.
-- Behind a TLS reverse proxy: `BEHIND_REVERSE_PROXY=true`. The reverse proxy
-  forwards the dashboard to `http://127.0.0.1:8081`. Port 10443 is **not**
-  put behind the proxy: agents need end-to-end mTLS with CertDax's internal
-  CA. Open 10443 on the firewall, or use a stream (TLS pass-through) proxy.
+- Always: `FRONTEND_HOSTNAME=<public hostname>` and
+  `FRONTEND_ALT_NAMES=<public hostname>,frontend,localhost`.
+- **Behind a TLS reverse proxy** (recommended):
+  `BEHIND_REVERSE_PROXY=true`,
+  `AGENT_BACKEND_URL=https://<public hostname>:10443` and
+  `INSTALL_BOOTSTRAP_URL=https://<public hostname>`. Keep
+  `MTLS_ONLY_LISTENER=true`. The reverse proxy forwards the dashboard to
+  `http://127.0.0.1:8081` and must set `X-Forwarded-Proto: https`. Port
+  10443 is **not** put behind the proxy: agents need end-to-end mTLS with
+  CertDax's internal CA. Open 10443 on the firewall, or use a stream (TLS
+  pass-through) proxy.
+- **Direct access without a reverse proxy** (LAN or test only):
+  `MTLS_ONLY_LISTENER=false`,
+  `AGENT_BACKEND_URL=https://<public hostname>:10443` and
+  `INSTALL_BOOTSTRAP_URL=http://<public hostname>:8081`. The dashboard is
+  then served on `https://<public hostname>:10443` with a certificate from
+  CertDax's internal CA, so browsers show a warning. With the defaults
+  (`BEHIND_REVERSE_PROXY=false` and `MTLS_ONLY_LISTENER=true`) the
+  dashboard is not reachable at all: port 8081 redirects to 10443, and
+  10443 only accepts client certificates. Tell the user not to expose this
+  setup to the internet.
 - With a stream proxy: `STREAM_PROXY_ENABLED=true` and
-  `STREAM_PROXY_TRUSTED_IPS=<proxy IP or CIDR>`. See
-  <https://certdax.com/docs.html#proxy-nginx> and <https://certdax.com/docs.html#nginx-stream>.
+  `STREAM_PROXY_TRUSTED_IPS=<proxy IP or CIDR>`. If the stream proxy runs
+  on another machine, also set `STREAM_PROXY_BIND=0.0.0.0` and firewall
+  port 10444. `AGENT_BACKEND_URL` is then the address the stream proxy
+  listens on. See <https://certdax.com/docs.html#proxy-nginx> and
+  <https://certdax.com/docs.html#nginx-stream>.
 - To pin a release: `CERTDAX_VERSION=v7.5.0` (any published tag).
-- Leave `MTLS_ONLY_LISTENER=true`.
+
+A form that asks the same questions and generates the install script is at
+<https://certdax.com/install-generator.html>.
 
 For one-click updates from the web UI, set these three lines in `.env`.
 Generate the token on the host and write it straight into the file, without
@@ -128,7 +149,8 @@ If `make verify` fails, stop. Do not start unverified images.
 ```bash
 docker compose ps
 docker compose logs --tail=50 openbao-init openbao-bootstrap backend
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/       # reverse-proxy mode
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:10443/    # direct mode
 ```
 
 Expected:
@@ -139,7 +161,9 @@ Expected:
   every restart.
 - `openbao-migrate` and `openbao-bootstrap` exited with code 0. These are
   one-shot jobs.
-- The dashboard returns HTTP 200 on port 8081.
+- The dashboard returns HTTP 200: on port 8081 in reverse-proxy mode, on
+  port 10443 in direct mode. (In direct mode port 8081 answers with a 301
+  redirect to 10443.)
 
 If the backend restarts in a loop, read `docker compose logs backend`. The
 usual cause is that OpenBao is sealed or not yet bootstrapped. Check the
