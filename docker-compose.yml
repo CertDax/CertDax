@@ -446,6 +446,11 @@ services:
       # ``_acme-challenge.<fqdn> -> <uuid>.<auth-zone>`` per FQDN
       # to use public Let's Encrypt via dns-01.
       CERTDAX_ACMEDNS_AUTH_ZONE: ${CERTDAX_ACMEDNS_AUTH_ZONE:-}
+      # Who may use the forwarders (recursion) for names outside the
+      # Internal DNS zones and the auth-zone. Empty = private ranges
+      # only, "none" = nobody. Everyone else gets REFUSED, so the
+      # server is no open resolver when port 53 is public.
+      CERTDAX_DNS_RECURSION_ALLOW: ${CERTDAX_DNS_RECURSION_ALLOW:-}
     ports:
       - "${ACME_RESOLVER_DNS_PORT:-53}:53/udp"
       - "${ACME_RESOLVER_DNS_PORT:-53}:53/tcp"

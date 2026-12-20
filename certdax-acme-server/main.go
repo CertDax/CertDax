@@ -40,13 +40,18 @@ import (
 // ---------------------------------------------------------------------
 
 type config struct {
-	BackendURL         string
-	ServerToken        string
-	DNSAddr            string // e.g. ":53"
-	HTTPAddr           string // e.g. ":8053"
-	MetricsAddr        string // e.g. ":9090"
-	ResolverDomain     string // e.g. "acme.certdax.intern"
-	ResolverIPs        []net.IP
+	BackendURL     string
+	ServerToken    string
+	DNSAddr        string // e.g. ":53"
+	HTTPAddr       string // e.g. ":8053"
+	MetricsAddr    string // e.g. ":9090"
+	ResolverDomain string // e.g. "acme.certdax.intern"
+	ResolverIPs    []net.IP
+	// RecursionAllow: client networks whose queries for names outside
+	// CertDax's own zones may be forwarded to the configured
+	// forwarders. Everyone else gets REFUSED, so a server reachable
+	// from the internet (for ACME-DNS) is never an open resolver.
+	RecursionAllow     []*net.IPNet
 	AcmednsAuthZone    string // e.g. "auth.certdax.example.com" (RFC 0003)
 	InsecureSkipVerify bool
 	HTTPClientTimeout  time.Duration
@@ -119,6 +124,11 @@ func loadConfig() (*config, error) {
 			c.ResolverIPs = append(c.ResolverIPs, ip)
 		}
 	}
+	allow, err := parseRecursionAllow(env("CERTDAX_DNS_RECURSION_ALLOW", ""))
+	if err != nil {
+		return nil, err
+	}
+	c.RecursionAllow = allow
 	// Empty ServerToken is allowed: the resolver still starts and
 	// answers /health so Compose / Helm probes stay green, but every
 	// backend call is short-circuited and DNS lookups return NXDOMAIN
@@ -131,6 +141,78 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// defaultRecursionAllow: loopback, private and carrier-grade NAT
+// ranges. Docker keeps the real client address on published ports, and
+// containers on the Compose network use private addresses.
+const defaultRecursionAllow = "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,::1/128,fc00::/7"
+
+// parseRecursionAllow reads CERTDAX_DNS_RECURSION_ALLOW: IPs or CIDRs
+// separated by commas or spaces. Empty means the private defaults;
+// "none" turns forwarding off for every client.
+func parseRecursionAllow(raw string) ([]*net.IPNet, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.EqualFold(raw, "none") {
+		return nil, nil
+	}
+	if raw == "" {
+		raw = defaultRecursionAllow
+	}
+	var nets []*net.IPNet
+	for _, item := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		if !strings.Contains(item, "/") {
+			ip := net.ParseIP(item)
+			if ip == nil {
+				return nil, fmt.Errorf("CERTDAX_DNS_RECURSION_ALLOW: %q is not an IP or CIDR", item)
+			}
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			item = fmt.Sprintf("%s/%d", ip, bits)
+		}
+		_, n, err := net.ParseCIDR(item)
+		if err != nil {
+			return nil, fmt.Errorf("CERTDAX_DNS_RECURSION_ALLOW: %q is not an IP or CIDR", item)
+		}
+		nets = append(nets, n)
+	}
+	return nets, nil
+}
+
+// recursionAllowed reports whether queries from “addr“ may be
+// forwarded. Behind a stream proxy every query arrives from the proxy,
+// so its address decides for all clients behind it.
+func (c *config) recursionAllowed(addr net.Addr) bool {
+	var ip net.IP
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		ip = a.IP
+	case *net.TCPAddr:
+		ip = a.IP
+	default:
+		if addr == nil {
+			return false
+		}
+		host, _, err := net.SplitHostPort(addr.String())
+		if err != nil {
+			return false
+		}
+		ip = net.ParseIP(host)
+	}
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, n := range c.RecursionAllow {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------
@@ -486,6 +568,28 @@ type dnsHandler struct {
 	zcache map[string]zoneCacheEntry
 }
 
+// maxCacheEntries bounds both caches. Every queried name gets an
+// entry, so without a bound a flood of random names would grow memory
+// without limit.
+const maxCacheEntries = 10000
+
+// pruneCache drops expired entries once a cache is full, and empties it
+// if everything is still fresh. Callers hold the cache's lock.
+func pruneCache[V any](m map[string]V, expires func(V) time.Time) {
+	if len(m) < maxCacheEntries {
+		return
+	}
+	now := time.Now()
+	for k, v := range m {
+		if !now.Before(expires(v)) {
+			delete(m, k)
+		}
+	}
+	if len(m) >= maxCacheEntries {
+		clear(m)
+	}
+}
+
 type cacheEntry struct {
 	values  []string
 	expires time.Time
@@ -524,6 +628,7 @@ func (h *dnsHandler) resolveZone(ctx context.Context, name, qtype string) (*reso
 		return nil, err
 	}
 	h.zmu.Lock()
+	pruneCache(h.zcache, func(e zoneCacheEntry) time.Time { return e.expires })
 	h.zcache[key] = zoneCacheEntry{resp: resp, expires: time.Now().Add(30 * time.Second)}
 	h.zmu.Unlock()
 	return resp, nil
@@ -571,6 +676,7 @@ func (h *dnsHandler) lookup(ctx context.Context, name string) ([]string, error) 
 		return nil, err
 	}
 	h.mu.Lock()
+	pruneCache(h.cache, func(e cacheEntry) time.Time { return e.expires })
 	h.cache[key] = cacheEntry{values: values, expires: time.Now().Add(5 * time.Second)}
 	h.mu.Unlock()
 	return values, nil
@@ -592,6 +698,16 @@ func (h *dnsHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	}
 	q := r.Question[0]
 	name := strings.ToLower(q.Name)
+
+	// ANY answers are large, which makes them the favourite query for
+	// DNS amplification. Nothing CertDax serves needs them (RFC 8482).
+	if q.Qtype == dns.TypeANY {
+		m.Rcode = dns.RcodeNotImplemented
+		w.WriteMsg(m)
+		return
+	}
+	// Only trusted networks may use the forwarders; see RecursionAllow.
+	mayForward := h.cfg.recursionAllowed(w.RemoteAddr())
 
 	// ----- joohoi-mode auth-zone (RFC 0003) -----
 	// When CERTDAX_ACMEDNS_AUTH_ZONE is set, we are authoritative for
@@ -748,7 +864,12 @@ func (h *dnsHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		}
 		// No authoritative answer — try forwarders if configured,
 		// otherwise NXDOMAIN. Forwarded responses are NOT
-		// authoritative, so clear the AA bit before relaying.
+		// authoritative, so clear the AA bit before relaying. Clients
+		// outside RecursionAllow get REFUSED instead of a forward.
+		if len(resp.Forwarders) > 0 && !mayForward {
+			refuse(w, m)
+			return
+		}
 		if fwResp := h.forwardQuery(resp.Forwarders, q); fwResp != nil {
 			fwResp.Id = r.Id
 			fwResp.Authoritative = false
@@ -763,7 +884,12 @@ func (h *dnsHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 	// Fall-through: unsupported qtype. If forwarders are configured
 	// we proxy the query so MX / SRV / PTR / etc. still work for
-	// LAN clients pointing at us as their primary resolver.
+	// LAN clients pointing at us as their primary resolver. Nobody
+	// else gets these forwarded.
+	if !mayForward {
+		refuse(w, m)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	if resp, err := h.resolveZone(ctx, name, "A"); err == nil && len(resp.Forwarders) > 0 {
@@ -776,6 +902,14 @@ func (h *dnsHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		}
 	}
 	m.Rcode = dns.RcodeNameError
+	w.WriteMsg(m)
+}
+
+// refuse answers REFUSED: the name is not ours and this client may not
+// use the forwarders.
+func refuse(w dns.ResponseWriter, m *dns.Msg) {
+	m.Authoritative = false
+	m.Rcode = dns.RcodeRefused
 	w.WriteMsg(m)
 }
 

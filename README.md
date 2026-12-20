@@ -249,6 +249,13 @@ stream {
 ask about it. Installs whose `.env` predates this setting keep running the
 server on port 53, as before.
 
+Internal DNS forwarders are only used for clients in
+`CERTDAX_DNS_RECURSION_ALLOW` (default: private ranges); everyone else gets
+REFUSED for names CertDax does not host, and `ANY` is never answered. Behind
+a stream proxy every query comes from the proxy, so a proxy on a private
+address lets the whole internet use your forwarders: list only your LAN
+clients or set `none`. See [Internal DNS](docs/internal-dns.md#who-may-use-the-forwarders).
+
 ### Kubernetes / Helm
 
 Deploy CertDax to any Kubernetes cluster with a single Helm command. The chart includes the backend, frontend, and a PostgreSQL database. An Ingress resource is created automatically so your existing reverse proxy (Nginx, HAProxy, Apache, Traefik, etc.) can reach CertDax immediately.

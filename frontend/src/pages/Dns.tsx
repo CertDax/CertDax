@@ -290,6 +290,13 @@ export default function Dns() {
           else it forwards to these upstreams (max 2). Leave both empty for
           authoritative-only mode (NXDOMAIN for unknown names).
         </p>
+        <p className="text-slate-500 text-sm mb-4">
+          Only clients in <code>CERTDAX_DNS_RECURSION_ALLOW</code> (default:
+          private ranges) may use the forwarders; others get REFUSED. Behind a
+          stream proxy every query comes from the proxy, so a proxy on a
+          private address lets everyone through. Then list only your LAN
+          clients, or set <code>none</code>.
+        </p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
             <label className="block text-sm text-slate-600 mb-1">Primary</label>
