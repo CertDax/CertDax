@@ -18,6 +18,8 @@
 #   DOCKERHUB_TOKEN   — (optional) Docker Hub token
 #   COSIGN_PRIVATE_KEY_B64 / COSIGN_PUBLIC_KEY_B64 — base64 cosign keypair
 #   COSIGN_PASSWORD   — (optional) passphrase for an encrypted cosign key
+#   GH_ISSUES_TOKEN   — (optional) GitHub fine-grained token, Issues read/write
+#                       on CertDax/CertDax, for the CVE tracker issue
 #
 # NOTE: jobs run on a dedicated self-hosted container runner label:
 # "release-container". Register a Forgejo act_runner in Docker mode and expose
@@ -473,6 +475,10 @@ jobs:
       REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
       DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      # Optional: GitHub token with Issues read/write on the mirror, so the
+      # CVE tracker issue lands in GitHub issues (this repo's tracker).
+      GITHUB_ISSUES_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}
+      GITHUB_ISSUES_REPO: CertDax/CertDax
     outputs:
       approved_backend: ${{ steps.scan.outputs.approved_backend }}
       approved_frontend: ${{ steps.scan.outputs.approved_frontend }}
@@ -930,60 +936,102 @@ jobs:
           echo "Generated cve-report.html"
 
           # ---------------------------------------------------------------
-          # Upsert a tracking issue via the Forgejo API when findings remain.
+          # CVE tracker issue: opened/updated while findings remain, closed
+          # when the scan is clean. Goes to GitHub issues when
+          # GITHUB_ISSUES_TOKEN is set (this repo's issue tracker), else to
+          # Forgejo issues if the repo has them. Bookkeeping only: a failure
+          # here is a warning, never a reason to stop the release.
           # ---------------------------------------------------------------
-          api() { curl -fsSL --header "Authorization: token ${FORGEJO_TOKEN}" "$@"; }
+          TRACKER_LABEL="cve-tracker"
+          if [ -n "${GITHUB_ISSUES_TOKEN:-}" ]; then
+            TRACKER="github"
+            ISSUES_BASE="https://api.github.com/repos/${GITHUB_ISSUES_REPO:-CertDax/CertDax}"
+            api() {
+              curl -fsSL --header "Authorization: Bearer ${GITHUB_ISSUES_TOKEN}" \
+                --header "Accept: application/vnd.github+json" \
+                --header "X-GitHub-Api-Version: 2022-11-28" "$@"
+            }
+          else
+            TRACKER="forgejo"
+            ISSUES_BASE="${FORGEJO_API}/repos/${CI_PROJECT_PATH}"
+            api() { curl -fsSL --header "Authorization: token ${FORGEJO_TOKEN:-}" "$@"; }
+          fi
 
-          ensure_label_id() {
-            # $1=name $2=color(hex without #). Prints the label id.
-            local name="$1" color="$2" id
-            id=$(api "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/labels" \
-              | jq -r --arg n "$name" '.[] | select(.name==$n) | .id' | head -n1)
-            if [ -z "$id" ]; then
-              id=$(api --request POST --header "Content-Type: application/json" \
-                --data "$(jq -n --arg n "$name" --arg c "$color" '{name:$n, color:$c}')" \
-                "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/labels" | jq -r '.id')
-            fi
-            printf '%s' "$id"
+          # Number of the open tracker issue, or empty. GitHub lists pull
+          # requests as issues too, so drop those.
+          find_tracker_issue() {
+            local list
+            list=$(api "${ISSUES_BASE}/issues?labels=${TRACKER_LABEL}&state=open&type=issues") || return 1
+            printf '%s' "$list" | jq -r '[.[] | select(.pull_request | not)][0].number // empty'
           }
 
-          if [ -z "${FORGEJO_TOKEN:-}" ]; then
-            echo "FORGEJO_TOKEN not set — skipping CVE issue management."
-          elif [ "$TOTAL_CRIT" -eq 0 ] && [ "$TOTAL_HIGH" -eq 0 ]; then
-            EXISTING=$(api "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/issues?labels=cve-tracker&state=open&type=issues" \
-              | jq -r '.[0].number // empty')
-            if [ -n "$EXISTING" ]; then
-              api --request PATCH --header "Content-Type: application/json" \
-                --data '{"state":"closed"}' \
-                "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/issues/${EXISTING}" >/dev/null
-              echo "Closed tracker issue #${EXISTING} — no findings."
+          # Label ids for Forgejo; GitHub takes label names and the labels
+          # are created up front (an existing label answers 422: fine).
+          ensure_labels() {
+            if [ "$TRACKER" = github ]; then
+              api --request POST --header "Content-Type: application/json" \
+                --data '{"name":"cve-tracker","color":"d73a4a"}' "${ISSUES_BASE}/labels" >/dev/null 2>&1 || true
+              api --request POST --header "Content-Type: application/json" \
+                --data '{"name":"security","color":"b60205"}' "${ISSUES_BASE}/labels" >/dev/null 2>&1 || true
+              echo '["cve-tracker","security"]'
+              return
             fi
-          else
+            local name color id ids=""
+            for pair in cve-tracker:d73a4a security:b60205; do
+              name=${pair%%:*}; color=${pair##*:}
+              id=$(api "${ISSUES_BASE}/labels" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id' | head -n1)
+              if [ -z "$id" ]; then
+                id=$(api --request POST --header "Content-Type: application/json" \
+                  --data "$(jq -n --arg n "$name" --arg c "$color" '{name:$n, color:$c}')" \
+                  "${ISSUES_BASE}/labels" | jq -r '.id')
+              fi
+              ids="${ids:+$ids,}$id"
+            done
+            echo "[$ids]"
+          }
+
+          manage_tracker_issue() {
+            local existing issue_json labels
+            existing=$(find_tracker_issue) || return 1
+            if [ "$TOTAL_CRIT" -eq 0 ] && [ "$TOTAL_HIGH" -eq 0 ]; then
+              if [ -n "$existing" ]; then
+                api --request PATCH --header "Content-Type: application/json" \
+                  --data '{"state":"closed"}' "${ISSUES_BASE}/issues/${existing}" >/dev/null || return 1
+                echo "Closed ${TRACKER} tracker issue #${existing}: no findings."
+              else
+                echo "No open ${TRACKER} tracker issue and no findings: nothing to do."
+              fi
+              return
+            fi
+
             REPORT_URL="https://cve.certdax.com/"
             TITLE="CVE tracker: ${TOTAL_CRIT} critical / ${TOTAL_HIGH} high"
-            BODY=$(printf '## CVE scan summary — %s\n\n- **Tag scanned:** %s\n- **Pipeline:** %s\n- **Critical:** %s\n- **High:** %s\n\n[Full report](%s)\n\nThis issue is automatically updated by the `cve-scan` job. It will be closed when no HIGH or CRITICAL findings remain.' \
-              "$SCAN_DATE" "$CI_COMMIT_TAG" "$CI_PIPELINE_URL" "$TOTAL_CRIT" "$TOTAL_HIGH" "$REPORT_URL")
+            BODY=$(printf '## CVE scan summary — %s\n\n- **Tag scanned:** %s\n- **Critical:** %s\n- **High:** %s\n\n[Full report](%s)\n\nThis issue is automatically updated by the release pipeline (`cve-scan` job). It will be closed when no HIGH or CRITICAL findings remain.' \
+              "$SCAN_DATE" "$CI_COMMIT_TAG" "$TOTAL_CRIT" "$TOTAL_HIGH" "$REPORT_URL")
 
-            EXISTING=$(api "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/issues?labels=cve-tracker&state=open&type=issues" \
-              | jq -r '.[0].number // empty')
-
-            ISSUE_JSON=$(mktemp)
-            if [ -n "$EXISTING" ]; then
-              jq -n --arg t "$TITLE" --arg d "$BODY" '{title:$t, body:$d}' > "$ISSUE_JSON"
+            issue_json=$(mktemp)
+            if [ -n "$existing" ]; then
+              jq -n --arg t "$TITLE" --arg d "$BODY" '{title:$t, body:$d}' > "$issue_json"
               api --request PATCH --header "Content-Type: application/json" \
-                --data @"$ISSUE_JSON" \
-                "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/issues/${EXISTING}" >/dev/null
-              echo "Updated tracker issue #${EXISTING}"
+                --data @"$issue_json" "${ISSUES_BASE}/issues/${existing}" >/dev/null || return 1
+              echo "Updated ${TRACKER} tracker issue #${existing}"
             else
-              L1=$(ensure_label_id "cve-tracker" "d73a4a")
-              L2=$(ensure_label_id "security" "b60205")
-              jq -n --arg t "$TITLE" --arg d "$BODY" --argjson l1 "$L1" --argjson l2 "$L2" \
-                '{title:$t, body:$d, labels:[$l1,$l2]}' > "$ISSUE_JSON"
-              NEW_NUM=$(api --request POST --header "Content-Type: application/json" \
-                --data @"$ISSUE_JSON" \
-                "${FORGEJO_API}/repos/${CI_PROJECT_PATH}/issues" | jq -r '.number')
-              echo "Created tracker issue #${NEW_NUM}"
+              local created
+              labels=$(ensure_labels) || return 1
+              jq -n --arg t "$TITLE" --arg d "$BODY" --argjson l "$labels" \
+                '{title:$t, body:$d, labels:$l}' > "$issue_json"
+              created=$(api --request POST --header "Content-Type: application/json" \
+                --data @"$issue_json" "${ISSUES_BASE}/issues") || return 1
+              echo "Created ${TRACKER} tracker issue #$(printf '%s' "$created" | jq -r '.number')"
             fi
+          }
+
+          if [ "$TRACKER" = forgejo ] && [ -z "${FORGEJO_TOKEN:-}" ]; then
+            echo "No GITHUB_ISSUES_TOKEN or FORGEJO_TOKEN: skipping the CVE tracker issue."
+          elif ! api "${ISSUES_BASE}/issues?state=open&per_page=1&limit=1" >/dev/null 2>&1; then
+            echo "The ${TRACKER} issues API is not available (Forgejo with an external tracker? Set the GH_ISSUES_TOKEN secret): skipping the CVE tracker issue."
+          elif ! manage_tracker_issue; then
+            echo "Warning: the ${TRACKER} CVE tracker issue could not be updated; continuing." >&2
           fi
 
           case "${CVE_FIXABLE_GATE:-false}" in
