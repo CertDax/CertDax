@@ -7,8 +7,21 @@ A complete SSL certificate management platform with web dashboard, ACME integrat
 
 ![CertDax Dashboard](docs/dashboard.png)
 
+## Where the code and images come from
+
+- **Source code:** CertDax is developed on a private, self-hosted Forgejo instance. The [GitHub repository](https://github.com/CertDax/CertDax) is a read-only mirror of it: every branch and tag pushed to Forgejo is mirrored automatically, so the code and the version tags on GitHub are identical to the source.
+- **Container images:** Forgejo CI builds each release, signs it with [cosign](https://github.com/sigstore/cosign) and publishes it to `ghcr.certdax.com/certdax/certdax/` (`backend`, `frontend`, `operator`, `acme-server`). Check the signatures against [certdax.com/cosign.pub](https://certdax.com/cosign.pub) before running them:
+  ```bash
+  curl -fsSL https://certdax.com/verify.sh | bash -s -- latest   # or a tag such as v7.5.0
+  ```
+  From a clone, `./verify-images.sh <tag>` runs the same check.
+- **Helm charts:** `https://charts.certdax.com` (see [Kubernetes / Helm](#kubernetes--helm)).
+- **Issues:** report bugs and feature requests in [GitHub Issues](https://github.com/CertDax/CertDax/issues). Security problems: see [SECURITY.md](SECURITY.md).
+- **Pull requests:** because the mirror overwrites this repository, pull requests cannot be merged on GitHub directly. Please open an issue first to discuss a change.
+
 ## Table of Contents
 
+- [Where the code and images come from](#where-the-code-and-images-come-from)
 - [Features](#features)
 - [Tech Stack](#tech-stack)
 - [Quick Start](#quick-start)
