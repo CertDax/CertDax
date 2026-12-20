@@ -4,7 +4,7 @@ If you discover a security vulnerability or incident, please notify us as soon a
 
 ## Reporting a Vulnerability
 
-- Please contact us via email at **info@squadrasec.com** OR by opening an issue on this repository.
+- Please contact us via email at **[security@certdax.com](mailto:security@certdax.com)** OR by opening an issue on this repository.
 - For sensitive details, prefer email and avoid posting exploit details publicly in issues.
 - Include as much detail as possible to help us understand and reproduce the issue.
 
