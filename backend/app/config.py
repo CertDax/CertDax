@@ -174,6 +174,14 @@ class Settings(BaseSettings):
     # cluster network and can't reach the Service by name.
     CERTDAX_ACME_DNS_RESOLVER: str = ""
 
+    # Whether the bundled ACME-DNS server (certdax-acme-server) runs in
+    # this deployment. Docker Compose sets it from ACME_DNS_SERVER in
+    # .env; it is optional there. When False, OpenBao is not pointed at
+    # the missing resolver (tls-alpn-01 keeps working) and the dashboard
+    # explains that dns-01, ACME-DNS and Internal DNS need it. True by
+    # default so Helm and older Compose files behave as before.
+    CERTDAX_ACME_SERVER_ENABLED: bool = True
+
     # Public auth-zone for joohoi-mode (RFC 0003). When empty (default)
     # the joohoi flow stays disabled and the API refuses to mint
     # acme-dns accounts. Set this to the publicly NS-delegated zone

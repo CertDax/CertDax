@@ -214,6 +214,48 @@ When the `updater` profile is enabled, **Settings → Backups & Restore** lets
 admins view snapshots, create one on demand, set the retention policy (keep
 last N), and copy the exact `make restore` command for any snapshot.
 
+#### ACME-DNS server (optional)
+
+`certdax-acme-server` is a self-hosted DNS server: it lets CertDax answer DNS
+queries itself. Certificates through a DNS provider (Cloudflare, TransIP,
+Route 53, …) use `dns-01` without it. You only need it for:
+
+- **Internal DNS**: your own zones and records for the LAN;
+- **ACME-DNS (joohoi)**: public Let's Encrypt via one CNAME per name;
+- `dns-01` with the **Internal ACME Server** (wildcards, or hosts without
+  port 443); that CA issues over `tls-alpn-01` without it.
+
+New installs leave it out, so no DNS port is opened on the host. Turn it on
+in `.env` and restart the stack:
+
+```bash
+ACME_DNS_SERVER=1            # 0 = not installed
+ACME_RESOLVER_DNS_PORT=5353  # host port, UDP + TCP
+```
+
+The default port 5353 never clashes with a DNS service on the host
+(`systemd-resolved`, `dnsmasq`). Public ACME-DNS and LAN clients of Internal
+DNS always ask on port 53: set `ACME_RESOLVER_DNS_PORT=53`, or keep 5353 and
+forward port 53 to it with a stream proxy:
+
+```nginx
+stream {
+    server { listen 53 udp; proxy_pass 127.0.0.1:5353; }
+    server { listen 53;     proxy_pass 127.0.0.1:5353; }
+}
+```
+
+`./bootstrap.sh` and the [install generator](https://certdax.com/install-generator.html)
+ask about it. Installs whose `.env` predates this setting keep running the
+server on port 53, as before.
+
+Internal DNS forwarders are only used for clients in
+`CERTDAX_DNS_RECURSION_ALLOW` (default: private ranges); everyone else gets
+REFUSED for names CertDax does not host, and `ANY` is never answered. Behind
+a stream proxy every query comes from the proxy, so a proxy on a private
+address lets the whole internet use your forwarders: list only your LAN
+clients or set `none`. See [Internal DNS](docs/internal-dns.md#who-may-use-the-forwarders).
+
 ### Kubernetes / Helm
 
 Deploy CertDax to any Kubernetes cluster with a single Helm command. The chart includes the backend, frontend, and a PostgreSQL database. An Ingress resource is created automatically so your existing reverse proxy (Nginx, HAProxy, Apache, Traefik, etc.) can reach CertDax immediately.
@@ -442,6 +484,9 @@ Once the acme-server is running you can obtain certificates from the **internal
 OpenBao ACME CA** (`pki_acme`) using any standard ACME client and `dns-01`
 validation — no external DNS provider, no per-domain CNAME records.
 
+> **Docker Compose:** `dns-01` needs the optional
+> [ACME-DNS server](#acme-dns-server-optional) (`ACME_DNS_SERVER=1`).
+
 #### 1. Enable the resolver and create an EAB credential
 
 Go to **Settings → Internal ACME Server** in the CertDax dashboard, toggle
@@ -519,6 +564,11 @@ chosen sub-zone):
 
 Then set `CERTDAX_ACMEDNS_AUTH_ZONE=auth.certdax.example.com` in `.env` (Docker
 Compose) or `acmeServer.acmednsAuthZone=auth.certdax.example.com` (Helm).
+
+With Docker Compose the [ACME-DNS server](#acme-dns-server-optional) must run
+(`ACME_DNS_SERVER=1`) and be reachable from the internet on port 53: set
+`ACME_RESOLVER_DNS_PORT=53`, or forward public port 53 to its port 5353 with a
+stream proxy.
 
 > **Behind NAT or Kubernetes?** Run an nginx `stream {}` proxy on your public IP
 > to forward UDP/TCP port 53 to the internal certdax-acme-server host:

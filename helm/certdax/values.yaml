@@ -413,6 +413,12 @@ acmeServer:
   # to enable public Let's Encrypt issuance via dns-01. Leave empty
   # to disable joohoi-mode (EAB-mode still works).
   acmednsAuthZone: ""
+  # Who may use the forwarders (recursion) for names outside the
+  # Internal DNS zones and the auth-zone; everyone else gets REFUSED.
+  # Empty = private ranges only, "none" = nobody. Comma-separated
+  # IPs or CIDRs. With externalTrafficPolicy: Cluster the client IP
+  # is SNATed to a node IP: use Local on a public DNS Service.
+  recursionAllow: ""
   # Shared secret with the backend. Generate with:
   #   openssl rand -hex 32
   # When empty, a random token is generated at install time and

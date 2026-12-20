@@ -562,6 +562,9 @@ class ServerStateRequest(BaseModel):
 
 class ServerStateResponse(BaseModel):
     enabled: bool
+    # Whether the ACME-DNS server (certdax-acme-server) runs at all.
+    # False: zones can still be edited, but nothing answers them.
+    installed: bool = True
 
 
 @router.get("/server", response_model=ServerStateResponse)
@@ -576,7 +579,10 @@ def get_server_state(
     migration.
     """
     s = _settings(db)
-    return ServerStateResponse(enabled=bool(getattr(s, "internal_dns_enabled", True)))
+    return ServerStateResponse(
+        enabled=bool(getattr(s, "internal_dns_enabled", True)),
+        installed=app_settings.CERTDAX_ACME_SERVER_ENABLED,
+    )
 
 
 @router.put("/server", response_model=ServerStateResponse)
@@ -586,6 +592,14 @@ def set_server_state(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    if body.enabled and not app_settings.CERTDAX_ACME_SERVER_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "The ACME-DNS server is not installed. Set ACME_DNS_SERVER=1 "
+                "in .env and run 'docker compose up -d' first."
+            ),
+        )
     s = _settings(db)
     s.internal_dns_enabled = bool(body.enabled)
     db.commit()
@@ -597,7 +611,10 @@ def set_server_state(
         request=request,
         db=db,
     )
-    return ServerStateResponse(enabled=bool(s.internal_dns_enabled))
+    return ServerStateResponse(
+        enabled=bool(s.internal_dns_enabled),
+        installed=app_settings.CERTDAX_ACME_SERVER_ENABLED,
+    )
 
 
 # ---------------------------------------------------------------------

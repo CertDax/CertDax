@@ -19,7 +19,15 @@ moving parts wired together:
 |---|---|---|
 | Backend | `certdax-backend` | Drives the ACME flow in OpenBao, stores EAB credentials, emits activity events. |
 | ACME issuer | OpenBao `pki_acme` mount | Actual RFC 8555 endpoint. Reachable behind the dashboard's frontend on the dedicated ACME listener. |
-| `certdax-acme-server` | Go service in this repo | Built-in DNS resolver + acme-dns-protocol HTTP API for `dns-01` challenges. Compose default. |
+| `certdax-acme-server` | Go service in this repo | Built-in DNS resolver + acme-dns-protocol HTTP API for `dns-01` challenges. Optional in Compose (`ACME_DNS_SERVER=1`), always deployed by Helm. |
+
+In Docker Compose the self-hosted DNS server (ACME-DNS) is optional and
+off for new installs. Without it this internal ACME server still issues
+certificates over `tls-alpn-01`; its `dns-01` needs the server.
+Certificates through a DNS provider (Cloudflare, TransIP, …) are not
+affected. Turn it on with `ACME_DNS_SERVER=1` in
+`.env` (host port `ACME_RESOLVER_DNS_PORT`, 5353 by default) and run
+`docker compose up -d`.
 
 You no longer need to deploy `joohoi/acme-dns` separately. The
 built-in resolver is functionally compatible with it.
@@ -146,7 +154,9 @@ periodic dashboard touches once the CNAME is in place.
    - Compose: `CERTDAX_ACMEDNS_AUTH_ZONE=auth.certdax.example.com`
    - Helm: `acmeServer.acmednsAuthZone: auth.certdax.example.com`
 4. Expose the resolver's UDP/TCP :53 to the public internet (direct
-   NAT, an L4 load balancer, or a sidecar — your choice).
+   NAT, an L4 load balancer, or a sidecar — your choice). With Docker
+   Compose: `ACME_DNS_SERVER=1`, and either `ACME_RESOLVER_DNS_PORT=53`
+   or a stream proxy that forwards public port 53 to the default 5353.
 
 ### Operator workflow (per FQDN)
 

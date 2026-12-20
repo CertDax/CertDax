@@ -119,6 +119,10 @@ export default function Settings() {
   const [acmeLoading, setAcmeLoading] = useState(true);
   const [acmeSaving, setAcmeSaving] = useState(false);
   const [acmeEnabled, setAcmeEnabled] = useState(false);
+  // False when the ACME-DNS server (certdax-acme-server) is not part of
+  // this deployment: dns-01 through the built-in resolver, ACME-DNS and
+  // Internal DNS are then unavailable; tls-alpn-01 still works.
+  const [acmeServerInstalled, setAcmeServerInstalled] = useState(true);
   // ACME domain auto-defaults to the dashboard host (where Settings is
   // being viewed) — that's the same hostname clients use to reach the
   // backend, which is by far the most common deployment shape. The
@@ -256,6 +260,7 @@ export default function Settings() {
           setAcmeDirectoryUrl(d.directory_url || '');
           setAcmeDnsApiBase(d.acme_dns_api_base || '');
           setAcmeRuntimeEnabled(!!d.runtime_enabled);
+          setAcmeServerInstalled(d.acme_server_installed !== false);
         }
         setEabList(eabRes.data || []);
       })
@@ -660,7 +665,9 @@ export default function Settings() {
       icon: Globe,
       iconBg: 'bg-sky-100',
       iconColor: 'text-sky-600',
-      status: { label: 'Advanced', tone: 'on' },
+      status: acmeServerInstalled
+        ? { label: 'Advanced', tone: 'on' }
+        : { label: 'Not installed', tone: 'off' },
       onClick: () => navigate('/dns'),
     },
     {
@@ -1700,6 +1707,23 @@ export default function Settings() {
                           : [...prev, name],
                       );
                     };
+                    if (!acmeServerInstalled) {
+                      return (
+                        <>
+                          <p className="font-medium mb-1">Example lego command (tls-alpn-01, binds :443 on the target host):</p>
+                          <code className="block bg-white px-3 py-2 rounded border border-violet-200 break-all whitespace-pre-wrap">
+                            {`lego --server ${directory} --eab --kid ${newEabResult.kid} --hmac ${newEabResult.hmac_key} --email ops@example.com --tls ${legoArgs} run`}
+                          </code>
+                          <p className="text-[11px] text-violet-600/80 mt-2">
+                            dns-01 with this internal CA (for wildcards, or hosts without port 443)
+                            needs the self-hosted DNS server (ACME-DNS), which is not installed.
+                            Certificates through DNS providers are not affected. Set{' '}
+                            <code>ACME_DNS_SERVER=1</code> in{' '}
+                            <code>.env</code> and run <code>docker compose up -d</code> to add it.
+                          </p>
+                        </>
+                      );
+                    }
                     return (
                       <>
                         <p className="font-medium mb-1">Example lego command (dns-01 via the built-in acme-dns resolver):</p>

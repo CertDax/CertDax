@@ -53,6 +53,9 @@ export default function Providers() {
   // domain itself instead of the dropped :81 listener).
   const [acmednsApiBase, setAcmednsApiBase] = useState('');
   const [acmednsApiBaseDefault, setAcmednsApiBaseDefault] = useState('');
+  // False when the built-in ACME-DNS server is not installed: only an
+  // external joohoi/acme-dns server can be used then.
+  const [acmeServerInstalled, setAcmeServerInstalled] = useState(true);
   const [acmednsUsername, setAcmednsUsername] = useState('');
   const [acmednsPassword, setAcmednsPassword] = useState('');
   const [acmednsSubdomain, setAcmednsSubdomain] = useState('');
@@ -96,7 +99,10 @@ export default function Providers() {
     api
       .get('/settings/internal-acme')
       .then((res) => {
-        const base: string = res.data?.acme_dns_api_base || '';
+        const installed = res.data?.acme_server_installed !== false;
+        setAcmeServerInstalled(installed);
+        // Without the built-in server there is no sensible default.
+        const base: string = installed ? res.data?.acme_dns_api_base || '' : '';
         setAcmednsApiBaseDefault(base);
         setAcmednsApiBase(base);
       })
@@ -857,12 +863,21 @@ export default function Providers() {
               )}
               {dnsType === 'acmedns' && (
                 <>
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900">
-                    Use this with the built-in <code>certdax-acme-server</code> resolver
-                    (default in Docker Compose) or any joohoi/acme-dns instance. Username and
-                    password come from <strong>Settings → Internal ACME Server → EAB credentials</strong>
-                    when targeting the built-in resolver.
-                  </div>
+                  {acmeServerInstalled ? (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900">
+                      Use this with the built-in ACME-DNS server (<code>certdax-acme-server</code>)
+                      or any joohoi/acme-dns instance. Username and password come from{' '}
+                      <strong>Settings → Internal ACME Server → EAB credentials</strong> when
+                      targeting the built-in server.
+                    </div>
+                  ) : (
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900">
+                      The self-hosted DNS server (ACME-DNS) is not installed, so use an external
+                      joohoi/acme-dns instance here. To add the built-in one, set{' '}
+                      <code>ACME_DNS_SERVER=1</code> in <code>.env</code> and run{' '}
+                      <code>docker compose up -d</code>.
+                    </div>
+                  )}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">API base URL</label>
                     <div className="flex gap-2">

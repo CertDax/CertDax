@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
+from app.config import settings as app_config
 from app.database import get_db
 from app.models.app_settings import AppSettings
 from app.models.email_template import EmailTemplate
@@ -694,6 +695,9 @@ class InternalAcmeSettingsResponse(BaseModel):
     acme_dns_api_base: str
     runtime_enabled: bool
     dns_resolver: str = ""
+    # Whether the bundled ACME-DNS server (certdax-acme-server) runs.
+    # Without it dns-01 through the built-in resolver is unavailable.
+    acme_server_installed: bool = True
 
 
 class InternalAcmeSettingsRequest(BaseModel):
@@ -757,6 +761,7 @@ def get_internal_acme_settings(
         acme_dns_api_base=_acme_dns_api_base(domain),
         runtime_enabled=runtime_enabled,
         dns_resolver=(s.internal_acme_dns_resolver if s else "") or "",
+        acme_server_installed=app_config.CERTDAX_ACME_SERVER_ENABLED,
     )
 
 
@@ -828,6 +833,7 @@ def save_internal_acme_settings(
         acme_dns_api_base=_acme_dns_api_base(s.internal_acme_domain or ""),
         runtime_enabled=runtime_enabled,
         dns_resolver=s.internal_acme_dns_resolver or "",
+        acme_server_installed=app_config.CERTDAX_ACME_SERVER_ENABLED,
     )
 
 

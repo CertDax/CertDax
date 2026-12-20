@@ -43,6 +43,9 @@ export default function Dns() {
   // mount never flashes the zones UI for a disabled deployment.
   const [serverEnabled, setServerEnabled] = useState(true);
   const [serverToggling, setServerToggling] = useState(false);
+  // False when the ACME-DNS server (certdax-acme-server) is not part
+  // of this deployment: then nothing answers the zones below.
+  const [serverInstalled, setServerInstalled] = useState(true);
 
   // Zone form
   const [showZoneForm, setShowZoneForm] = useState(false);
@@ -90,8 +93,11 @@ export default function Dns() {
     loadZones();
     loadForwarders();
     api
-      .get<{ enabled: boolean }>('/internal-dns/server')
-      .then(({ data }) => setServerEnabled(!!data.enabled))
+      .get<{ enabled: boolean; installed?: boolean }>('/internal-dns/server')
+      .then(({ data }) => {
+        setServerEnabled(!!data.enabled);
+        setServerInstalled(data.installed !== false);
+      })
       .catch(() => {
         /* admin-only endpoint; ignore */
       });
@@ -213,6 +219,29 @@ export default function Dns() {
         </div>
       )}
 
+      {!serverInstalled ? (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 text-sm text-amber-900 space-y-2">
+          <div className="flex items-start gap-3">
+            <Power className="w-5 h-5 mt-0.5 shrink-0 text-amber-500" />
+            <div className="space-y-2">
+              <h2 className="text-lg font-semibold text-slate-900">Self-hosted DNS server not installed</h2>
+              <p>
+                Internal DNS is answered by CertDax's self-hosted DNS server (ACME-DNS,{' '}
+                <code>certdax-acme-server</code>), which is not part of this installation.
+                Certificates through DNS providers are not affected. To turn it on, set{' '}
+                <code>ACME_DNS_SERVER=1</code> in <code>.env</code> and run{' '}
+                <code>docker compose up -d</code>.
+              </p>
+              <p>
+                It listens on host port <code>ACME_RESOLVER_DNS_PORT</code> (5353 by default).
+                Clients on your network always ask on port 53, so set that port to 53 or forward
+                port 53 to it with a stream proxy.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Master enable/disable */}
       <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-5">
         <div className="flex items-center justify-between gap-4">
@@ -260,6 +289,13 @@ export default function Dns() {
           built-in <code>_acme-challenge.*</code> TXT records. For everything
           else it forwards to these upstreams (max 2). Leave both empty for
           authoritative-only mode (NXDOMAIN for unknown names).
+        </p>
+        <p className="text-slate-500 text-sm mb-4">
+          Only clients in <code>CERTDAX_DNS_RECURSION_ALLOW</code> (default:
+          private ranges) may use the forwarders; others get REFUSED. Behind a
+          stream proxy every query comes from the proxy, so a proxy on a
+          private address lets everyone through. Then list only your LAN
+          clients, or set <code>none</code>.
         </p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
@@ -515,6 +551,8 @@ export default function Dns() {
           )}
         </div>
       </div>
+        </>
+      )}
         </>
       )}
     </div>

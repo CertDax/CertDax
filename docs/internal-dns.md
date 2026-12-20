@@ -18,6 +18,12 @@ This page documents the resulting feature: a dashboard-managed
 authoritative DNS layer, plus an optional pair of upstream forwarders
 for everything not in those zones.
 
+> **Docker Compose:** the resolver is optional. Set `ACME_DNS_SERVER=1`
+> in `.env` and run `docker compose up -d`. LAN clients always ask on
+> port 53, so set `ACME_RESOLVER_DNS_PORT=53` or forward port 53 to the
+> default 5353 with a stream proxy. Without the resolver the DNS page
+> says it is not installed.
+
 ## Architecture
 
 ```
@@ -69,7 +75,10 @@ If nothing matches:
 - **Forwarders configured** → the query is forwarded to the first
   slot with a 2-second budget, falling through to the second slot
   on timeout/error. The relayed answer is returned to the client
-  with `AA=0`, `RA=1`.
+  with `AA=0`, `RA=1`. Only clients allowed to recurse get this;
+  others get REFUSED (see below).
+
+`ANY` queries are always answered with NOTIMP.
 
 ## Record types
 
@@ -104,6 +113,32 @@ authoritative answers behave correctly.
 There are deliberately **only two slots** so the resolver code stays
 trivial. If you need more elaborate routing (split-horizon, conditional
 forwarding per zone), put a real recursive resolver in front of CertDax.
+
+### Who may use the forwarders
+
+Forwarding is limited to the clients in `CERTDAX_DNS_RECURSION_ALLOW`
+(Helm: `acmeServer.recursionAllow`), so the server is no open resolver
+when port 53 is reachable from the internet. Your zones and the
+ACME-DNS auth-zone are answered for everyone; any other name from a
+client outside the list gets REFUSED.
+
+| Value                    | Who may recurse                                     |
+| ------------------------ | --------------------------------------------------- |
+| empty (default)          | Private ranges: 127/8, 10/8, 172.16/12, 192.168/16, 100.64/10, ::1, fc00::/7 |
+| `none`                   | Nobody: the server is authoritative only            |
+| `10.8.0.0/16,192.0.2.10` | The listed IPs and CIDRs                            |
+
+The check uses the source address of the query. Two setups hide the
+real client:
+
+- **A stream proxy** (e.g. nginx forwarding public port 53 to 5353):
+  every query comes from the proxy. If the proxy has a private
+  address, the whole internet passes the default list. List only
+  your LAN clients and leave the proxy's address out, or set `none`.
+- **Rootless Docker/Podman or Kubernetes with
+  `externalTrafficPolicy: Cluster`**: the client IP is replaced by
+  an internal address. Use rootful Docker, `externalTrafficPolicy:
+  Local`, or set an explicit list.
 
 ## API surface
 

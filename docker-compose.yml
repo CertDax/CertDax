@@ -291,6 +291,9 @@ services:
       # Override only if you run a custom DNS that must be authoritative
       # for ``_acme-challenge.*`` instead.
       CERTDAX_ACME_DNS_RESOLVER: ${CERTDAX_ACME_DNS_RESOLVER:-certdax-acme-server:53}
+      # Whether the ACME-DNS server (certdax-acme-server) runs; the
+      # dashboard hides or explains the features that need it.
+      CERTDAX_ACME_SERVER_ENABLED: ${ACME_DNS_SERVER:-1}
       # Joohoi-mode auth-zone (RFC 0003). Must match the value the
       # resolver advertises so /api/acmedns/accounts can mint
       # ``<uuid>.<auth-zone>`` accounts that are actually answerable.
@@ -398,17 +401,28 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Internal ACME DNS resolver companion (RFC 0002). Runs by default
-  # so the dashboard's "Internal ACME Server" feature works out of
-  # the box. Set ACME_RESOLVER_DNS_PORT in .env if host port 53 is
-  # already taken (e.g. systemd-resolved on the host) — the resolver
-  # only needs to be reachable from OpenBao on the Compose network,
-  # which uses the internal port 53 regardless.
+  # ACME-DNS server (RFC 0002 / 0003): the bundled DNS server behind
+  # dns-01 for the Internal ACME Server, ACME-DNS (joohoi) for public
+  # Let's Encrypt, and the Internal DNS zones.
+  #
+  # Optional. ACME_DNS_SERVER=1 in .env runs it, 0 leaves it out (no
+  # container, no host port). New installs get 0 from .env.example;
+  # installs whose .env predates the switch keep running it (default 1).
+  #
+  # ACME_RESOLVER_DNS_PORT is the host port (UDP+TCP). New installs use
+  # 5353 so a host DNS service such as systemd-resolved never blocks
+  # it; older .env files without the setting keep 53. Only public
+  # ACME-DNS needs the server on port 53 from the internet: then set 53
+  # here, or forward public 53 to 5353 with a stream proxy. OpenBao
+  # reaches it on the Compose network at port 53 either way.
   certdax-acme-server:
     image: ghcr.certdax.com/certdax/certdax/acme-server:${CERTDAX_VERSION:-latest}
     build:
       context: ./certdax-acme-server
       dockerfile: Dockerfile
+    deploy:
+      # 0 or 1: the host port can only be bound once.
+      replicas: ${ACME_DNS_SERVER:-1}
     restart: unless-stopped
     depends_on:
       backend:
@@ -432,6 +446,11 @@ services:
       # ``_acme-challenge.<fqdn> -> <uuid>.<auth-zone>`` per FQDN
       # to use public Let's Encrypt via dns-01.
       CERTDAX_ACMEDNS_AUTH_ZONE: ${CERTDAX_ACMEDNS_AUTH_ZONE:-}
+      # Who may use the forwarders (recursion) for names outside the
+      # Internal DNS zones and the auth-zone. Empty = private ranges
+      # only, "none" = nobody. Everyone else gets REFUSED, so the
+      # server is no open resolver when port 53 is public.
+      CERTDAX_DNS_RECURSION_ALLOW: ${CERTDAX_DNS_RECURSION_ALLOW:-}
     ports:
       - "${ACME_RESOLVER_DNS_PORT:-53}:53/udp"
       - "${ACME_RESOLVER_DNS_PORT:-53}:53/tcp"

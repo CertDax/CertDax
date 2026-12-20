@@ -51,6 +51,10 @@ spec:
             - name: CERTDAX_ACMEDNS_AUTH_ZONE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.acmeServer.recursionAllow }}
+            - name: CERTDAX_DNS_RECURSION_ALLOW
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.acmeServer.vault.addr }}
             # mTLS enrolment env vars (RFC 0002 Phase 2)
             - name: CERTDAX_ACME_STATE_DIR

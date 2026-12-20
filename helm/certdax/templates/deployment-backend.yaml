@@ -130,6 +130,12 @@ spec:
               value: {{ .Values.vault.transitMount | quote }}
             - name: VAULT_PKI_MOUNT
               value: {{ .Values.vault.pkiMount | quote }}
+            # Whether the ACME-DNS server (certdax-acme-server) is
+            # deployed. Without it the backend does not point OpenBao at
+            # a resolver that does not exist, and the dashboard explains
+            # that dns-01 and Internal DNS need it.
+            - name: CERTDAX_ACME_SERVER_ENABLED
+              value: {{ ternary "true" "false" (eq (toString .Values.acmeServer.enabled) "true") | quote }}
             {{- if .Values.acmeServer.enabled }}
             # Shared bearer token for the certdax-acme-server
             # resolver (RFC 0002) — only the resolver may call

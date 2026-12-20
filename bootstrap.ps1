@@ -72,6 +72,8 @@ $streamProxyEnabled = 'false'
 $streamProxyTrustedIps = ''
 $streamProxyBind = ''
 $acmeResolverIp = ''
+$acmeDnsServer = '0'
+$acmeResolverDnsPort = '5353'
 
 if ([Environment]::UserInteractive -and -not $env:NON_INTERACTIVE) {
     Write-Host ''
@@ -165,51 +167,85 @@ if ([Environment]::UserInteractive -and -not $env:NON_INTERACTIVE) {
     }
 
     # ── Internal ACME resolver IP picker ──────────────────────────
+    # ACME-DNS server (certdax-acme-server): optional bundled DNS
+    # server. Off unless the operator asks for it, so a fresh install
+    # never binds a DNS port on the host.
+    Write-Host ''
+    Write-Host 'CertDax can run its own DNS server (ACME-DNS), so it answers DNS'
+    Write-Host 'queries itself. dns-01 through a DNS provider such as Cloudflare or'
+    Write-Host 'TransIP works without it. You only need it for Internal DNS zones on'
+    Write-Host 'your LAN, ACME-DNS (joohoi) with a CNAME per name, or dns-01 with the'
+    Write-Host 'Internal ACME Server.'
+    $reply = Read-Host 'Run the self-hosted DNS server (ACME-DNS)? [y/N]'
+    if ($reply -match '^(y|yes)$') {
+        $acmeDnsServer = '1'
+        Write-Host ''
+        Write-Host 'It listens on host port 5353 by default, so it never clashes'
+        Write-Host 'with a DNS service on this host. Public ACME-DNS and LAN clients'
+        Write-Host 'ask on port 53: either publish it on 53 directly, or keep 5353'
+        Write-Host 'and forward public port 53 to it with a stream proxy.'
+        $reply = Read-Host 'Publish it on port 53 instead of 5353? [y/N]'
+        if ($reply -match '^(y|yes)$') { $acmeResolverDnsPort = '53' }
+        Write-Host "Configured: ACME-DNS server on host port $acmeResolverDnsPort (UDP + TCP)"
+        if ($acmeResolverDnsPort -ne '53') {
+            Write-Host '  To expose it to the outside world, forward public port 53 to it'
+            Write-Host '  with a stream proxy, e.g. nginx:'
+            Write-Host '    stream {'
+            Write-Host "      server { listen 53 udp; proxy_pass 127.0.0.1:$acmeResolverDnsPort; }"
+            Write-Host "      server { listen 53;     proxy_pass 127.0.0.1:$acmeResolverDnsPort; }"
+            Write-Host '    }'
+        }
+    } else {
+        Write-Host 'Skipping the ACME-DNS server; turn it on later with ACME_DNS_SERVER=1 in .env.'
+    }
+
     # The bundled certdax-acme-server hands out A/AAAA glue for
     # ns.<zone> so lego's authoritative-NS pre-flight works on
     # private TLDs. The glue must point at this host's reachable
     # IP, not a Docker-bridge IP. Enumerate interfaces and let the
     # operator pick one.
-    Write-Host ''
-    Write-Host 'The Internal ACME server hands out DNS glue records pointing'
-    Write-Host 'at this machine so lego can find its authoritative NS. Pick'
-    Write-Host 'the IP this host is reachable on from clients running lego:'
-    Write-Host ''
-    $candidates = @()
-    try {
-        $candidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object {
-                $_.IPAddress -notlike '127.*' -and
-                $_.IPAddress -notlike '169.254.*' -and
-                $_.PrefixOrigin -ne 'WellKnown' -and
-                $_.AddressState -eq 'Preferred'
-            } |
-            Sort-Object InterfaceAlias |
-            Select-Object InterfaceAlias, IPAddress
-    } catch {
-        # Get-NetIPAddress isn't available (older Windows / non-Windows
-        # PowerShell on macOS). Fall through with empty list.
-    }
-    if ($candidates.Count -gt 0) {
-        for ($i = 0; $i -lt $candidates.Count; $i++) {
-            $c = $candidates[$i]
-            Write-Host ("  {0}) {1,-30} -> {2}" -f ($i + 1), $c.InterfaceAlias, $c.IPAddress)
+    if ($acmeDnsServer -eq '1') {
+        Write-Host ''
+        Write-Host 'The Internal ACME server hands out DNS glue records pointing'
+        Write-Host 'at this machine so lego can find its authoritative NS. Pick'
+        Write-Host 'the IP this host is reachable on from clients running lego:'
+        Write-Host ''
+        $candidates = @()
+        try {
+            $candidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+                Where-Object {
+                    $_.IPAddress -notlike '127.*' -and
+                    $_.IPAddress -notlike '169.254.*' -and
+                    $_.PrefixOrigin -ne 'WellKnown' -and
+                    $_.AddressState -eq 'Preferred'
+                } |
+                Sort-Object InterfaceAlias |
+                Select-Object InterfaceAlias, IPAddress
+        } catch {
+            # Get-NetIPAddress isn't available (older Windows / non-Windows
+            # PowerShell on macOS). Fall through with empty list.
         }
-        Write-Host '  s) Skip (configure later in .env)'
-        $reply = Read-Host 'Selection [s]'
-        if ($reply -and $reply -ne 's' -and $reply -ne 'S') {
-            $idx = 0
-            if ([int]::TryParse($reply, [ref]$idx) -and $idx -ge 1 -and $idx -le $candidates.Count) {
-                $acmeResolverIp = $candidates[$idx - 1].IPAddress
-                Write-Host "Configured: CERTDAX_ACME_RESOLVER_IP=$acmeResolverIp"
+        if ($candidates.Count -gt 0) {
+            for ($i = 0; $i -lt $candidates.Count; $i++) {
+                $c = $candidates[$i]
+                Write-Host ("  {0}) {1,-30} -> {2}" -f ($i + 1), $c.InterfaceAlias, $c.IPAddress)
+            }
+            Write-Host '  s) Skip (configure later in .env)'
+            $reply = Read-Host 'Selection [s]'
+            if ($reply -and $reply -ne 's' -and $reply -ne 'S') {
+                $idx = 0
+                if ([int]::TryParse($reply, [ref]$idx) -and $idx -ge 1 -and $idx -le $candidates.Count) {
+                    $acmeResolverIp = $candidates[$idx - 1].IPAddress
+                    Write-Host "Configured: CERTDAX_ACME_RESOLVER_IP=$acmeResolverIp"
+                } else {
+                    Write-Host 'Invalid selection; skipping.'
+                }
             } else {
-                Write-Host 'Invalid selection; skipping.'
+                Write-Host 'Skipping; set CERTDAX_ACME_RESOLVER_IP later in .env to enable lego pre-flight.'
             }
         } else {
-            Write-Host 'Skipping; set CERTDAX_ACME_RESOLVER_IP later in .env to enable lego pre-flight.'
+            Write-Host 'Could not enumerate IPv4 interfaces. Set CERTDAX_ACME_RESOLVER_IP manually in .env.'
         }
-    } else {
-        Write-Host 'Could not enumerate IPv4 interfaces. Set CERTDAX_ACME_RESOLVER_IP manually in .env.'
     }
 }
 
@@ -229,6 +265,8 @@ $replacements = @{
     '^STREAM_PROXY_ENABLED='  = "STREAM_PROXY_ENABLED=$streamProxyEnabled"
     '^STREAM_PROXY_TRUSTED_IPS=' = "STREAM_PROXY_TRUSTED_IPS=$streamProxyTrustedIps"
     '^CERTDAX_ACME_RESOLVER_IP=' = "CERTDAX_ACME_RESOLVER_IP=$acmeResolverIp"
+    '^ACME_DNS_SERVER='       = "ACME_DNS_SERVER=$acmeDnsServer"
+    '^ACME_RESOLVER_DNS_PORT=' = "ACME_RESOLVER_DNS_PORT=$acmeResolverDnsPort"
 }
 
 # Read the example file line-by-line so comments + ordering are preserved.
