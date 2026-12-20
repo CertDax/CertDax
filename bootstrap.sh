@@ -74,6 +74,8 @@ STREAM_PROXY_ENABLED="false"
 STREAM_PROXY_TRUSTED_IPS=""
 STREAM_PROXY_BIND=""
 ACME_RESOLVER_IP=""
+ACME_DNS_SERVER="0"
+ACME_RESOLVER_DNS_PORT="5353"
 ENABLE_UPDATER="false"
 UPDATER_URL=""
 UPDATER_TOKEN=""
@@ -184,44 +186,86 @@ if [ -t 0 ] && [ -t 1 ] && [ "${NON_INTERACTIVE:-0}" != "1" ]; then
       ;;
   esac
 
+  # ── ACME-DNS server (certdax-acme-server) ───────────────────────────
+  # Optional bundled DNS server. Off unless the operator asks for it,
+  # so a fresh install never binds a DNS port on the host.
+  echo
+  echo "CertDax can run its own DNS server (ACME-DNS), so it answers DNS"
+  echo "queries itself. dns-01 through a DNS provider such as Cloudflare or"
+  echo "TransIP works without it. You only need it for Internal DNS zones on"
+  echo "your LAN, ACME-DNS (joohoi) with a CNAME per name, or dns-01 with the"
+  echo "Internal ACME Server."
+  printf 'Run the self-hosted DNS server (ACME-DNS)? [y/N]: '
+  read -r reply
+  case "$reply" in
+    y|Y|yes|YES)
+      ACME_DNS_SERVER="1"
+      echo
+      echo "It listens on host port 5353 by default, so it never clashes"
+      echo "with a DNS service on this host (systemd-resolved, dnsmasq)."
+      echo "Public ACME-DNS and LAN clients ask on port 53: either publish"
+      echo "it on 53 directly, or keep 5353 and forward public port 53 to it"
+      echo "with a stream proxy."
+      printf 'Publish it on port 53 instead of 5353? [y/N]: '
+      read -r reply
+      case "$reply" in
+        y|Y|yes|YES) ACME_RESOLVER_DNS_PORT="53" ;;
+      esac
+      echo "Configured: ACME-DNS server on host port ${ACME_RESOLVER_DNS_PORT} (UDP + TCP)"
+      if [ "$ACME_RESOLVER_DNS_PORT" != "53" ]; then
+        echo "  To expose it to the outside world, forward public port 53 to it"
+        echo "  with a stream proxy, e.g. nginx:"
+        echo "    stream {"
+        echo "      server { listen 53 udp; proxy_pass 127.0.0.1:${ACME_RESOLVER_DNS_PORT}; }"
+        echo "      server { listen 53;     proxy_pass 127.0.0.1:${ACME_RESOLVER_DNS_PORT}; }"
+        echo "    }"
+      fi
+      ;;
+    *)
+      echo "Skipping the ACME-DNS server; turn it on later with ACME_DNS_SERVER=1 in .env."
+      ;;
+  esac
+
   # ── Internal ACME resolver IP picker ──────────────────────────────
   # The bundled certdax-acme-server hands out A/AAAA glue for
   # ``ns.<zone>`` so lego's "resolve the authoritative NS" pre-flight
   # works on private TLDs. The glue must point at this host's
   # reachable IP, not a Docker-bridge IP. Walk through the host's
   # interfaces and let the operator pick one.
-  echo
-  echo "The Internal ACME server hands out DNS glue records pointing"
-  echo "at this machine so lego can find its authoritative NS. Pick"
-  echo "the IP this host is reachable on from clients running lego:"
-  echo
-  iface_list=""
-  if command -v ip >/dev/null 2>&1; then
-    iface_list=$(ip -o -4 addr show scope global 2>/dev/null \
-      | awk '{split($4,a,"/"); print NR") "$2" -> "a[1]}')
-  elif command -v ifconfig >/dev/null 2>&1; then
-    iface_list=$(ifconfig 2>/dev/null \
-      | awk '/^[a-z]/ {ifn=$1; sub(":","",ifn)} /inet / && $2 != "127.0.0.1" {print NR") "ifn" -> "$2}')
-  fi
-  if [ -n "$iface_list" ]; then
-    echo "$iface_list"
-    echo "  s) Skip (configure later in .env)"
-    printf 'Selection [s]: '
-    read -r reply
-    if [ -n "$reply" ] && [ "$reply" != "s" ] && [ "$reply" != "S" ]; then
-      ACME_RESOLVER_IP=$(printf '%s\n' "$iface_list" \
-        | awk -v want="$reply" '{ n=$1; sub(/\)/,"",n); if (n==want) { print $4; exit } }')
-      if [ -z "$ACME_RESOLVER_IP" ]; then
-        echo "Invalid selection; skipping."
+  if [ "$ACME_DNS_SERVER" = "1" ]; then
+    echo
+    echo "The Internal ACME server hands out DNS glue records pointing"
+    echo "at this machine so lego can find its authoritative NS. Pick"
+    echo "the IP this host is reachable on from clients running lego:"
+    echo
+    iface_list=""
+    if command -v ip >/dev/null 2>&1; then
+      iface_list=$(ip -o -4 addr show scope global 2>/dev/null \
+        | awk '{split($4,a,"/"); print NR") "$2" -> "a[1]}')
+    elif command -v ifconfig >/dev/null 2>&1; then
+      iface_list=$(ifconfig 2>/dev/null \
+        | awk '/^[a-z]/ {ifn=$1; sub(":","",ifn)} /inet / && $2 != "127.0.0.1" {print NR") "ifn" -> "$2}')
+    fi
+    if [ -n "$iface_list" ]; then
+      echo "$iface_list"
+      echo "  s) Skip (configure later in .env)"
+      printf 'Selection [s]: '
+      read -r reply
+      if [ -n "$reply" ] && [ "$reply" != "s" ] && [ "$reply" != "S" ]; then
+        ACME_RESOLVER_IP=$(printf '%s\n' "$iface_list" \
+          | awk -v want="$reply" '{ n=$1; sub(/\)/,"",n); if (n==want) { print $4; exit } }')
+        if [ -z "$ACME_RESOLVER_IP" ]; then
+          echo "Invalid selection; skipping."
+        else
+          echo "Configured: CERTDAX_ACME_RESOLVER_IP=${ACME_RESOLVER_IP}"
+        fi
       else
-        echo "Configured: CERTDAX_ACME_RESOLVER_IP=${ACME_RESOLVER_IP}"
+        echo "Skipping; set CERTDAX_ACME_RESOLVER_IP later in .env to enable lego pre-flight."
       fi
     else
-      echo "Skipping; set CERTDAX_ACME_RESOLVER_IP later in .env to enable lego pre-flight."
+      echo "Could not enumerate interfaces (ip/ifconfig missing). Skipping;"
+      echo "set CERTDAX_ACME_RESOLVER_IP manually in .env."
     fi
-  else
-    echo "Could not enumerate interfaces (ip/ifconfig missing). Skipping;"
-    echo "set CERTDAX_ACME_RESOLVER_IP manually in .env."
   fi
 
   # ── One-click self-update (docker-compose only) ───────────────────
@@ -296,6 +340,8 @@ awk \
   -v spt="$STREAM_PROXY_TRUSTED_IPS_ESC" \
   -v spb="$STREAM_PROXY_BIND_ESC" \
   -v arip="$(escape "$ACME_RESOLVER_IP")" \
+  -v ads="$(escape "$ACME_DNS_SERVER")" \
+  -v adp="$(escape "$ACME_RESOLVER_DNS_PORT")" \
   -v eu="$ENABLE_UPDATER_ESC" \
   -v uurl="$UPDATER_URL_ESC" \
   -v utok="$UPDATER_TOKEN_ESC" \
@@ -312,6 +358,8 @@ awk \
   /^# *STREAM_PROXY_BIND=/   { if (spb != "") print "STREAM_PROXY_BIND=" spb; else print; next }
   /^STREAM_PROXY_BIND=/      { if (spb != "") print "STREAM_PROXY_BIND=" spb; else print; next }
   /^CERTDAX_ACME_RESOLVER_IP=/ { print "CERTDAX_ACME_RESOLVER_IP=" arip; next }
+  /^ACME_DNS_SERVER=/          { print "ACME_DNS_SERVER=" ads; next }
+  /^ACME_RESOLVER_DNS_PORT=/   { print "ACME_RESOLVER_DNS_PORT=" adp; next }
   /^# *COMPOSE_PROFILES=updater/ { if (eu=="true") print "COMPOSE_PROFILES=updater"; else print; next }
   /^COMPOSE_PROFILES=/         { if (eu=="true") print "COMPOSE_PROFILES=updater"; else print; next }
   /^# *UPDATER_URL=/           { if (eu=="true") print "UPDATER_URL=" uurl; else print; next }

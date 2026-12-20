@@ -38,6 +38,8 @@ Ask the user for anything you cannot determine yourself:
 | Stream proxy (TLS pass-through) in front of the agent port? | no | `STREAM_PROXY_ENABLED` |
 | CertDax version to run | `latest` | `CERTDAX_VERSION` (for example `v7.5.0`) |
 | One-click updates from the web UI? | no | `updater` compose profile |
+| Self-hosted DNS server (ACME-DNS)? Not needed for `dns-01` through a DNS provider such as Cloudflare. Only for Internal DNS zones, ACME-DNS (joohoi) CNAMEs, or `dns-01` with the Internal ACME Server | no | `ACME_DNS_SERVER` |
+| If yes: host port for it, 5353 or 53 | 5353 | `ACME_RESOLVER_DNS_PORT` |
 
 ## 2. Check the host
 
@@ -54,15 +56,15 @@ Check that the host ports are free:
 |------|---------|--------------------|
 | 8081/tcp | Dashboard over HTTP (the reverse proxy forwards here) | `FRONTEND_HTTP_PORT` |
 | 10443/tcp | mTLS endpoint for agents and Kubernetes operators | `FRONTEND_HTTPS_PORT` |
-| 53/tcp+udp | Bundled ACME DNS resolver (`certdax-acme-server`) | `ACME_RESOLVER_DNS_PORT` |
+| 5353/tcp+udp | ACME-DNS server (`certdax-acme-server`), only if the user wants it | `ACME_RESOLVER_DNS_PORT` |
 
 ```bash
-sudo ss -ltnup | grep -E ':(8081|10443|53)\b' || echo "ports free"
+sudo ss -ltnup | grep -E ':(8081|10443|5353)\b' || echo "ports free"
 ```
 
-Port 53 is often taken by `systemd-resolved`. If it is, set
-`ACME_RESOLVER_DNS_PORT` in `.env` to a free port (step 4) and tell the
-user. Do not disable `systemd-resolved` yourself.
+Check port 53 instead of 5353 if the user wants the ACME-DNS server on 53.
+Port 53 is often taken by `systemd-resolved`. If it is, keep 5353 and tell
+the user. Do not disable `systemd-resolved` yourself.
 
 ## 3. Get the code
 
@@ -114,6 +116,10 @@ values yourself by editing `.env`:
   listens on. See <https://certdax.com/docs.html#proxy-nginx> and
   <https://certdax.com/docs.html#nginx-stream>.
 - To pin a release: `CERTDAX_VERSION=v7.5.0` (any published tag).
+- ACME-DNS server: `ACME_DNS_SERVER=1` to run it (`0`, the default, leaves
+  it out and opens no DNS port), and `ACME_RESOLVER_DNS_PORT=5353` or `53`.
+  On 5353 it can only be reached from the internet through a stream proxy
+  that forwards public port 53 to it; tell the user so.
 
 A form that asks the same questions and generates the install script is at
 <https://certdax.com/install-generator.html>.
@@ -155,8 +161,9 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:10443/    # direct m
 
 Expected:
 
-- `db`, `openbao`, `openbao-init`, `backend`, `frontend` and
-  `certdax-acme-server` are running (healthy where a health check exists).
+- `db`, `openbao`, `openbao-init`, `backend` and `frontend` are running
+  (healthy where a health check exists), plus `certdax-acme-server` when
+  `ACME_DNS_SERVER=1`.
   `openbao-init` keeps running on purpose: it unseals OpenBao again after
   every restart.
 - `openbao-migrate` and `openbao-bootstrap` exited with code 0. These are

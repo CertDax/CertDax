@@ -18,6 +18,12 @@ This page documents the resulting feature: a dashboard-managed
 authoritative DNS layer, plus an optional pair of upstream forwarders
 for everything not in those zones.
 
+> **Docker Compose:** the resolver is optional. Set `ACME_DNS_SERVER=1`
+> in `.env` and run `docker compose up -d`. LAN clients always ask on
+> port 53, so set `ACME_RESOLVER_DNS_PORT=53` or forward port 53 to the
+> default 5353 with a stream proxy. Without the resolver the DNS page
+> says it is not installed.
+
 ## Architecture
 
 ```

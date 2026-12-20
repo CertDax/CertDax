@@ -34,6 +34,23 @@ logger = logging.getLogger(__name__)
 _last_written_resolver: str | None = None
 
 
+def _default_dns_resolver(explicit: str | None) -> str:
+    """The ``host:port`` OpenBao should use for ``dns-01`` lookups.
+
+    An explicit value (dashboard setting, then the
+    ``CERTDAX_ACME_DNS_RESOLVER`` env var) always wins. Otherwise the
+    bundled ACME-DNS server, but only when it runs in this deployment:
+    pointing OpenBao at a resolver that does not exist would make it
+    reject the whole ACME config (it needs an IP literal). An empty
+    value means OpenBao's own system resolver.
+    """
+    return (
+        (explicit or "").strip()
+        or settings.CERTDAX_ACME_DNS_RESOLVER
+        or ("certdax-acme-server:53" if settings.CERTDAX_ACME_SERVER_ENABLED else "")
+    )
+
+
 def _acme_mount() -> str:
     return settings.VAULT_PKI_ACME_MOUNT
 
@@ -173,11 +190,7 @@ def configure_acme(
             # out of the box; the operator can override via the
             # ``CERTDAX_ACME_DNS_RESOLVER`` env var for non-Compose
             # deployments.
-            "dns_resolver": _resolve_dns_resolver(
-                (dns_resolver or "").strip()
-                or settings.CERTDAX_ACME_DNS_RESOLVER
-                or "certdax-acme-server:53"
-            ),
+            "dns_resolver": _resolve_dns_resolver(_default_dns_resolver(dns_resolver)),
         }
         client.write_data(f"{mount}/config/acme", data=acme_config)
         global _last_written_resolver
@@ -248,13 +261,12 @@ def ensure_dns_resolver_fresh() -> bool:
             domain = (row.internal_acme_domain or "").strip()
             if not domain:
                 return False
-            raw = (
-                (row.internal_acme_dns_resolver or "").strip()
-                or settings.CERTDAX_ACME_DNS_RESOLVER
-                or "certdax-acme-server:53"
-            )
+            raw = _default_dns_resolver(row.internal_acme_dns_resolver)
             resolved = _resolve_dns_resolver(raw)
-            if resolved and resolved == _last_written_resolver:
+            # An empty value (no ACME-DNS server) is compared too, so a
+            # resolver left over from before the server was turned off
+            # is cleared once.
+            if resolved == _last_written_resolver:
                 return False
             configure_acme(
                 enabled=True,
