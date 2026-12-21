@@ -1,5 +1,20 @@
 # Changelog
 
+## v7.6.2 — 2026-12-21
+
+### 🐛 Fixes
+- fix(ci): only send type=issues to Forgejo when looking up the CVE tracker (a3b12de)
+- fix(agents): give agents an HTTPS OpenBao address in direct mode (2c54da3)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.6.2 (e60c9ed)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.6.1...v7.6.2)
+
+---
+
+
 ## v7.6.1 — 2026-12-21
 
 ### 🐛 Fixes
