@@ -272,9 +272,8 @@ func buildHeartbeatClient(apiURL, operatorToken string, log logr.Logger) (*certd
 				return certdax.NewMTLSClient(mtlsURL, cert, roots).RecoverToken()
 			},
 		}
-		if cfg.CommonName == "" {
-			return nil, nil, nil, fmt.Errorf("OPERATOR_CN is required when VAULT_ADDR is set")
-		}
+		// OPERATOR_CN is optional: without it the operator derives its
+		// identity from its Vault token (policy operator-<id>).
 		// Mirror the enrolment state into a Secret so a rescheduled pod
 		// keeps its identity (the wrap token is single-use).
 		if name := strings.TrimSpace(os.Getenv("CERTDAX_STATE_SECRET")); name != "" {
@@ -293,7 +292,7 @@ func buildHeartbeatClient(apiURL, operatorToken string, log logr.Logger) (*certd
 			return nil, nil, nil, fmt.Errorf("vault enrolment: %w", err)
 		}
 		log.Info("Vault enrolment succeeded; using mTLS for heartbeat",
-			"commonName", cfg.CommonName,
+			"commonName", res.CommonName,
 			"mtlsURL", mtlsURL,
 			"serial", res.Serial,
 			"notAfter", res.NotAfter.Format(time.RFC3339),

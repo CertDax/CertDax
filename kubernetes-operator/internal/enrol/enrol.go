@@ -53,12 +53,18 @@ const (
 	// ("<role_id>|<common_name>"). A different bundle in the env means the
 	// operator was re-enrolled, so the old state is discarded.
 	stateBootstrap = "bootstrap"
+	// CN derived from the Vault token when OPERATOR_CN is not configured.
+	stateCommonName = "common_name"
+
+	// Policy the backend attaches to an operator's AppRole: operator-<id>.
+	operatorPolicyPrefix = "operator-"
+	operatorCNDomain     = "operators.certdax.internal"
 
 	// Renew when ≤50% of lifetime remains.
 	renewThreshold = 0.5
 )
 
-var stateFiles = []string{stateCertPEM, stateCertKey, stateCertSerial, stateVaultToken, stateCAPEM, stateBootstrap}
+var stateFiles = []string{stateCertPEM, stateCertKey, stateCertSerial, stateVaultToken, stateCAPEM, stateBootstrap, stateCommonName}
 
 // Store mirrors the state directory somewhere that outlives the pod.
 type Store interface {
@@ -81,7 +87,7 @@ type Config struct {
 	CAChainPEM string
 	PKIMount   string
 	PKIRole    string
-	CommonName string
+	CommonName string // optional: derived from the Vault token when empty
 	CertTTL    string
 
 	Store   Store       // optional: persist state beyond the pod's lifetime
@@ -97,6 +103,7 @@ type Result struct {
 	RootCAs     *x509.CertPool
 	CAPEM       []byte
 	Serial      string
+	CommonName  string
 	NotBefore   time.Time
 	NotAfter    time.Time
 }
@@ -105,6 +112,7 @@ type vaultAPI interface {
 	Unwrap(wrapToken string) (string, error)
 	AppRoleLogin(roleID, secretID string) (string, time.Duration, error)
 	RenewToken(token string) (time.Duration, error)
+	LookupSelfPolicies(token string) ([]string, error)
 	IssueCert(token, pkiMount, role, commonName, ttl string) (*vault.IssuedCert, error)
 }
 
@@ -185,7 +193,11 @@ func Maintain(cfg *Config, current *Result) (*Result, error) {
 }
 
 func issue(cfg *Config, vc vaultAPI, token string, pool *x509.CertPool, caPEM []byte) (*Result, error) {
-	issued, err := vc.IssueCert(token, cfg.PKIMount, cfg.PKIRole, cfg.CommonName, cfg.CertTTL)
+	cn, err := commonName(cfg, vc, token)
+	if err != nil {
+		return nil, err
+	}
+	issued, err := vc.IssueCert(token, cfg.PKIMount, cfg.PKIRole, cn, cfg.CertTTL)
 	if err != nil {
 		return nil, fmt.Errorf("issue client cert: %w", err)
 	}
@@ -211,6 +223,7 @@ func issue(cfg *Config, vc vaultAPI, token string, pool *x509.CertPool, caPEM []
 		RootCAs:     pool,
 		CAPEM:       caPEM,
 		Serial:      issued.Serial,
+		CommonName:  parsed.Subject.CommonName,
 		NotBefore:   parsed.NotBefore,
 		NotAfter:    parsed.NotAfter,
 	}, nil
@@ -284,6 +297,47 @@ func saveToken(cfg *Config, token string) error {
 	}
 	persist(cfg)
 	return nil
+}
+
+// commonName returns the CN to request: the configured one, the one
+// derived earlier, or one derived now from the token's operator-<id>
+// policy. The backend binds that policy to exactly this CN, so deriving
+// it cannot widen what the token may issue.
+func commonName(cfg *Config, vc vaultAPI, token string) (string, error) {
+	if cfg.CommonName != "" {
+		return cfg.CommonName, nil
+	}
+	if b, err := readStateFile(cfg.StateDir, stateCommonName); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+		return strings.TrimSpace(string(b)), nil
+	}
+	policies, err := vc.LookupSelfPolicies(token)
+	if err != nil {
+		return "", fmt.Errorf("look up own token to derive the operator id: %w", err)
+	}
+	cn, err := cnFromPolicies(policies)
+	if err != nil {
+		return "", err
+	}
+	if err := writeStateFile(cfg.StateDir, stateCommonName, []byte(cn), 0644); err != nil {
+		return "", fmt.Errorf("write common_name: %w", err)
+	}
+	cfg.Log.Info("Derived operator identity from Vault token", "commonName", cn)
+	return cn, nil
+}
+
+func cnFromPolicies(policies []string) (string, error) {
+	var ids []string
+	for _, p := range policies {
+		id := strings.TrimPrefix(p, operatorPolicyPrefix)
+		if id == p || id == "" || strings.Trim(id, "0123456789") != "" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) != 1 {
+		return "", fmt.Errorf("cannot derive the operator id: expected one operator-<id> policy on the Vault token, found %d (%s); set vault.commonName", len(ids), strings.Join(policies, ","))
+	}
+	return ids[0] + "." + operatorCNDomain, nil
 }
 
 func bootstrapID(cfg *Config) string {
@@ -368,6 +422,7 @@ func loadCachedCert(dir string) (*Result, bool) {
 	return &Result{
 		Certificate: cert,
 		Serial:      strings.TrimSpace(string(serialBytes)),
+		CommonName:  parsed.Subject.CommonName,
 		NotBefore:   parsed.NotBefore,
 		NotAfter:    parsed.NotAfter,
 	}, true

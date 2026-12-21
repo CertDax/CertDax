@@ -68,8 +68,9 @@ vault:
   # PKI parameters. Defaults match the bootstrap shipped by CertDax.
   pkiMount: "pki_internal"
   pkiRole: "operator"
-  # CN to request from the PKI role. The CertDax backend includes
-  # this in the enrolment bundle as ``common_name``; copy it verbatim.
+  # CN to request from the PKI role (<operator id>.operators.certdax.internal).
+  # Optional: when empty the operator derives it from its Vault token
+  # (policy operator-<id>), so only role-id + wrap-token are needed.
   commonName: ""
   certTTL: "24h"
   # Use an existing secret with keys: role-id, wrap-token (both single-use).

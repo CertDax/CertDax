@@ -104,8 +104,10 @@ spec:
               value: {{ .Values.vault.pkiMount | quote }}
             - name: VAULT_PKI_ROLE
               value: {{ .Values.vault.pkiRole | quote }}
+            {{- if .Values.vault.commonName }}
             - name: OPERATOR_CN
-              value: {{ required "vault.commonName is required when vault.enabled" .Values.vault.commonName | quote }}
+              value: {{ .Values.vault.commonName | quote }}
+            {{- end }}
             - name: OPERATOR_CERT_TTL
               value: {{ .Values.vault.certTTL | quote }}
             - name: CERTDAX_STATE_DIR
