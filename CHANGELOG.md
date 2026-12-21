@@ -1,5 +1,22 @@
 # Changelog
 
+## v7.7.1 — 2026-12-21
+
+### ✨ Features
+- feat(self-signed): import an existing root CA (bd5e91a)
+
+### 🐛 Fixes
+- fix(frontend): store setup-token comments as valid UTF-8 (1a04a46)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.7.1 (9e4381e)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.7.0...v7.7.1)
+
+---
+
+
 ## v7.6.2 — 2026-12-21
 
 ### 🐛 Fixes
