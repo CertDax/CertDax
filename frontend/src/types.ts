@@ -220,6 +220,8 @@ export interface SelfSignedCertificate {
   key_size: number;
   validity_days: number;
   is_ca: boolean;
+  /** Imported CA (POST /self-signed/import): CertDax never renews it */
+  imported?: boolean;
   signed_by_ca_id: number | null;
   signed_by_ca_name: string | null;
   signed_by_ca_expires_at: string | null;

@@ -359,6 +359,9 @@ def _do_check_selfsigned_renewals():
         )
 
         for cert in certs:
+            # An imported CA keeps its key: renewing it here would break trust everywhere
+            if cert.is_ca and getattr(cert, "imported", False):
+                continue
             threshold_days = cert.renewal_threshold_days if cert.renewal_threshold_days is not None else global_threshold
             threshold_dt = now + timedelta(days=threshold_days)
             if cert.expires_at <= threshold_dt:

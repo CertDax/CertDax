@@ -22,6 +22,15 @@ class SelfSignedRequest(BaseModel):
     custom_oids: list[OidEntry] | None = None
 
 
+class SelfSignedImportRequest(BaseModel):
+    """An existing self-signed root CA to import: certificate and private key as PEM."""
+
+    certificate_pem: str
+    private_key_pem: str
+    # Only for an encrypted private key
+    private_key_password: str | None = None
+
+
 class SelfSignedResponse(BaseModel):
     id: int
     common_name: str
@@ -35,6 +44,7 @@ class SelfSignedResponse(BaseModel):
     key_size: int
     validity_days: int
     is_ca: bool
+    imported: bool = False
     signed_by_ca_id: int | None = None
     signed_by_ca_name: str | None = None
     signed_by_ca_expires_at: datetime | None = None
