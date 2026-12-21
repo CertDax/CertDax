@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.8.0 — 2026-12-21
+
+### ✨ Features
+- feat(operator): trust a CA bundle in token mode too (0fc968e)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.8.0 (be4130f)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.7.1...v7.8.0)
+
+---
+
+
 ## v7.7.1 — 2026-12-21
 
 ### ✨ Features
