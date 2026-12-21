@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,11 @@ type Client struct {
 	BaseURL    string
 	APIKey     string
 	HTTPClient *http.Client
+
+	// mTLS clients only: the client certificate presented on new
+	// connections, swappable while running (cert renewal).
+	clientCert *atomic.Pointer[tls.Certificate]
+	transport  *http.Transport
 }
 
 // NewClient creates a new CertDax API client.
@@ -80,18 +86,67 @@ func NewClientWithCA(baseURL, apiKey string, extraCAPEM []byte) *Client {
 // cert — that pool MUST contain the CertDax internal CA, which is the
 // same chain that signed our own client cert.
 func NewMTLSClient(baseURL string, cert tls.Certificate, rootCAs *x509.CertPool) *Client {
+	current := &atomic.Pointer[tls.Certificate]{}
+	current.Store(&cert)
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			RootCAs:      rootCAs,
-			MinVersion:   tls.VersionTLS12,
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return current.Load(), nil
+			},
+			RootCAs:    rootCAs,
+			MinVersion: tls.VersionTLS12,
 		},
 		ResponseHeaderTimeout: 30 * time.Second,
 	}
 	return &Client{
 		BaseURL:    baseURL,
 		HTTPClient: &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		clientCert: current,
+		transport:  tr,
 	}
+}
+
+// SetClientCertificate swaps the mTLS client certificate (after a
+// renewal). Idle connections still carry the old cert, so they are
+// closed; new requests handshake with the new one.
+func (c *Client) SetClientCertificate(cert tls.Certificate) {
+	if c.clientCert == nil {
+		return
+	}
+	c.clientCert.Store(&cert)
+	c.transport.CloseIdleConnections()
+}
+
+// RecoverToken asks the backend for a fresh AppRole role_id + wrapped
+// secret_id. Only works on an mTLS client with a still-valid operator
+// certificate; the backend has no bearer fallback for this endpoint.
+func (c *Client) RecoverToken() (roleID, wrapToken string, err error) {
+	url := fmt.Sprintf("%s/k8s-operator/recover-token", c.BaseURL)
+	req, err := http.NewRequest("POST", url, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return "", "", fmt.Errorf("creating recover-token request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("sending recover-token request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("recover-token returned %d", resp.StatusCode)
+	}
+	var out struct {
+		RoleID    string `json:"role_id"`
+		WrapToken string `json:"wrap_token"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", fmt.Errorf("decoding recover-token response: %w", err)
+	}
+	if out.RoleID == "" || out.WrapToken == "" {
+		return "", "", fmt.Errorf("recover-token response missing role_id or wrap_token")
+	}
+	return out.RoleID, out.WrapToken, nil
 }
 
 // ErrNotYetIssued is returned when the certificate exists but has not been issued yet.
