@@ -28,6 +28,7 @@ from app.config import settings
 from app.models.deployment import DeploymentTarget
 from app.schemas.deployment import AgentEnrolmentBundle
 from app.services.vault import vault
+from app.services.vault_addr import resolve_vault_addr
 
 logger = logging.getLogger(__name__)
 
@@ -46,35 +47,11 @@ INTERNAL_DOMAIN = "agents.certdax.internal"
 
 
 def _resolve_vault_addr(backend_url: str) -> str:
-    """Pick the Vault URL we ship to remote agents.
+    """Pick the Vault URL we ship to remote clients.
 
-    See ``app.services.operator_enrolment._resolve_vault_addr`` for
-    the rationale — same precedence rules.
+    See :func:`app.services.vault_addr.resolve_vault_addr`.
     """
-    explicit = settings.VAULT_AGENT_ADDR.strip()
-    if explicit:
-        return explicit
-    # OpenBao traffic uses AppRole auth (role_id + secret_id), NOT
-    # client mTLS, so it must NOT be routed through the agent backend
-    # mTLS pass-through port. Prefer the regular HTTPS frontend.
-    bootstrap = (settings.INSTALL_BOOTSTRAP_URL or "").strip()
-    if not bootstrap:
-        bootstrap = (settings.API_BASE_URL or "").strip()
-    if not bootstrap:
-        try:
-            from app.database import SessionLocal
-            from app.models.app_settings import AppSettings
-            with SessionLocal() as db:
-                row = db.query(AppSettings).first()
-                if row and row.api_base_url:
-                    bootstrap = row.api_base_url.strip()
-        except Exception:
-            pass
-    if bootstrap:
-        return bootstrap.rstrip("/") + "/openbao"
-    if backend_url:
-        return backend_url.rstrip("/") + "/openbao"
-    return settings.VAULT_ADDR
+    return resolve_vault_addr(backend_url)
 
 
 def common_name_for(agent_id: int) -> str:
