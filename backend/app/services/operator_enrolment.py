@@ -22,6 +22,7 @@ from app.config import settings
 from app.models.k8s_operator import K8sOperator
 from app.schemas.deployment import AgentEnrolmentBundle
 from app.services.vault import vault
+from app.services.vault_addr import resolve_vault_addr
 
 logger = logging.getLogger(__name__)
 
@@ -36,44 +37,11 @@ INTERNAL_DOMAIN = "operators.certdax.internal"
 
 
 def _resolve_vault_addr(backend_url: str) -> str:
-    """Pick the Vault URL we ship to remote operators.
+    """Pick the Vault URL we ship to remote clients.
 
-    Order of precedence:
-      1. ``VAULT_AGENT_ADDR`` env var (explicit override, e.g. when
-         Vault lives on its own subdomain).
-      2. ``${backend_url}/openbao`` — the nginx proxy on the same FQDN
-         the caller used to reach /api. This means a freshly cloned
-         install needs zero env config: whatever hostname the admin
-         opens the dashboard with becomes the Vault URL too.
-      3. ``VAULT_ADDR`` (Docker-internal ``http://openbao:8200``) as a
-         last-ditch fallback so the field is never empty. Remote
-         operators won't be able to reach it, but the bundle will
-         still be valid.
+    See :func:`app.services.vault_addr.resolve_vault_addr`.
     """
-    explicit = settings.VAULT_AGENT_ADDR.strip()
-    if explicit:
-        return explicit
-    # OpenBao traffic uses AppRole auth (role_id + secret_id), NOT
-    # client mTLS, so it must NOT be routed through the operator backend
-    # mTLS pass-through port. Prefer the regular HTTPS frontend.
-    bootstrap = (settings.INSTALL_BOOTSTRAP_URL or "").strip()
-    if not bootstrap:
-        bootstrap = (settings.API_BASE_URL or "").strip()
-    if not bootstrap:
-        try:
-            from app.database import SessionLocal
-            from app.models.app_settings import AppSettings
-            with SessionLocal() as db:
-                row = db.query(AppSettings).first()
-                if row and row.api_base_url:
-                    bootstrap = row.api_base_url.strip()
-        except Exception:
-            pass
-    if bootstrap:
-        return bootstrap.rstrip("/") + "/openbao"
-    if backend_url:
-        return backend_url.rstrip("/") + "/openbao"
-    return settings.VAULT_ADDR
+    return resolve_vault_addr(backend_url)
 
 
 def common_name_for(operator_id: int) -> str:

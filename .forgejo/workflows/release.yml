@@ -958,10 +958,13 @@ jobs:
           fi
 
           # Number of the open tracker issue, or empty. GitHub lists pull
-          # requests as issues too, so drop those.
+          # requests as issues too, so drop those. type=issues only for
+          # Forgejo: GitHub reads "type" as an issue type (Bug, Feature)
+          # and answers 422 for one that does not exist.
           find_tracker_issue() {
-            local list
-            list=$(api "${ISSUES_BASE}/issues?labels=${TRACKER_LABEL}&state=open&type=issues") || return 1
+            local list filter=""
+            [ "$TRACKER" = forgejo ] && filter="&type=issues"
+            list=$(api "${ISSUES_BASE}/issues?labels=${TRACKER_LABEL}&state=open${filter}") || return 1
             printf '%s' "$list" | jq -r '[.[] | select(.pull_request | not)][0].number // empty'
           }
 
