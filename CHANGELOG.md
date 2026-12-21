@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.6.1 — 2026-12-21
+
+### 🐛 Fixes
+- fix(ci): write the CVE tracker issue to GitHub and never fail the release on it (b47b9ed)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.6.1 (e579e9d)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.6.0...v7.6.1)
+
+---
+
+
 ## v7.5.0 — 2026-12-18
 
 ### ✨ Features
