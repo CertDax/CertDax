@@ -15,7 +15,7 @@ export default function Setup() {
   const [loading, setLoading] = useState(false);
 
   // One-time setup token (Step 0). The installer prints a link with
-  // ?token=…; take it from there and drop it from the address bar.
+  // ?token=...; take it from there and drop it from the address bar.
   const [setupToken, setSetupToken] = useState(() => {
     try { return new URLSearchParams(window.location.search).get('token') || ''; } catch { return ''; }
   });
