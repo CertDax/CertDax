@@ -145,6 +145,22 @@ func (c *Client) RenewToken(token string) (time.Duration, error) {
 	return time.Duration(resp.Auth.LeaseDuration) * time.Second, nil
 }
 
+// LookupSelfPolicies returns the policies attached to the token.
+func (c *Client) LookupSelfPolicies(token string) ([]string, error) {
+	resp, err := c.do("GET", "auth/token/lookup-self", token, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := resp.Data["policies"].([]interface{})
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if s, ok := p.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 type IssuedCert struct {
 	CertPEM    string
 	KeyPEM     string

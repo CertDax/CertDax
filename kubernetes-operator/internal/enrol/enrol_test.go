@@ -27,6 +27,8 @@ type fakeVault struct {
 	issued      int
 	lifetime    time.Duration
 	notBefore   time.Time
+	operatorID  string // policy operator-<id>; IssueCert only allows <id>.operators.certdax.internal
+	lookups     int
 }
 
 func newFakeVault() *fakeVault {
@@ -34,6 +36,7 @@ func newFakeVault() *fakeVault {
 		validTokens: map[string]bool{},
 		wrapTokens:  map[string]string{"wrap-1": "sid-1"},
 		lifetime:    24 * time.Hour,
+		operatorID:  "4",
 	}
 }
 
@@ -60,8 +63,16 @@ func (f *fakeVault) RenewToken(token string) (time.Duration, error) {
 	return time.Hour, nil
 }
 
-func (f *fakeVault) IssueCert(token, _, _, cn, _ string) (*vault.IssuedCert, error) {
+func (f *fakeVault) LookupSelfPolicies(token string) ([]string, error) {
 	if !f.validTokens[token] {
+		return nil, errors.New("permission denied")
+	}
+	f.lookups++
+	return []string{"default", "operator-" + f.operatorID}, nil
+}
+
+func (f *fakeVault) IssueCert(token, _, _, cn, _ string) (*vault.IssuedCert, error) {
+	if !f.validTokens[token] || cn != f.operatorID+".operators.certdax.internal" {
 		return nil, errors.New("permission denied")
 	}
 	f.issued++
@@ -304,6 +315,76 @@ func TestExpiringSoon(t *testing.T) {
 	for i, c := range cases {
 		if got := expiringSoon(c.nb, c.na, now); got != c.want {
 			t.Errorf("case %d: got %v want %v", i, got, c.want)
+		}
+	}
+}
+
+func TestCommonNameDerivedFromTokenPolicy(t *testing.T) {
+	f := newFakeVault()
+	f.operatorID = "5"
+	useFake(t, f)
+	store := &memStore{}
+	cfg := baseConfig(t.TempDir(), store)
+	cfg.CommonName = ""
+	res, err := EnsureCertificate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CommonName != "5.operators.certdax.internal" {
+		t.Fatalf("got CN %q", res.CommonName)
+	}
+	if string(store.data[stateCommonName]) != "5.operators.certdax.internal" {
+		t.Errorf("derived CN not persisted: %q", store.data[stateCommonName])
+	}
+
+	// A rescheduled pod renewing its cert re-uses the stored CN.
+	cfg2 := baseConfig(t.TempDir(), store)
+	cfg2.CommonName = ""
+	res2, err := EnsureCertificate(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.notBefore = time.Now().Add(-13 * time.Hour)
+	res2.NotBefore = f.notBefore
+	lookups := f.lookups
+	if _, err := Maintain(cfg2, res2); err != nil {
+		t.Fatal(err)
+	}
+	if f.lookups != lookups {
+		t.Error("expected the stored CN to be reused without another lookup")
+	}
+}
+
+func TestConfiguredCommonNameWins(t *testing.T) {
+	f := newFakeVault() // policy operator-4
+	useFake(t, f)
+	cfg := baseConfig(t.TempDir(), nil)
+	cfg.CommonName = "5.operators.certdax.internal"
+	if _, err := EnsureCertificate(cfg); err == nil {
+		t.Fatal("a wrong explicit CN must still be refused (it is not silently replaced)")
+	}
+	if f.lookups != 0 {
+		t.Error("no lookup expected when the CN is configured")
+	}
+}
+
+func TestCNFromPolicies(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+		ok   bool
+	}{
+		{[]string{"default", "operator-5"}, "5.operators.certdax.internal", true},
+		{[]string{"operator-12", "default"}, "12.operators.certdax.internal", true},
+		{[]string{"default"}, "", false},
+		{[]string{"operator-1", "operator-2"}, "", false},
+		{[]string{"operator-x", "operator-"}, "", false},
+		{[]string{"agent-3"}, "", false},
+	}
+	for _, c := range cases {
+		got, err := cnFromPolicies(c.in)
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("%v: got %q, %v", c.in, got, err)
 		}
 	}
 }
