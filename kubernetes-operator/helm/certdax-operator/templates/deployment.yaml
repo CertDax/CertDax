@@ -1,3 +1,4 @@
+{{- $caBundle := or .Values.certdax.caBundle .Values.certdax.existingCABundleSecret .Values.vault.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -107,22 +108,29 @@ spec:
               value: {{ required "vault.commonName is required when vault.enabled" .Values.vault.commonName | quote }}
             - name: OPERATOR_CERT_TTL
               value: {{ .Values.vault.certTTL | quote }}
-            - name: CERTDAX_CA_BUNDLE
-              value: "/etc/certdax/ca/ca.crt"
             - name: CERTDAX_STATE_DIR
               value: "/var/lib/certdax-operator"
+            {{- end }}
+            {{- if $caBundle }}
+            # Trusted on top of the system roots (Vault enrolment, or an API behind an internal CA)
+            - name: CERTDAX_CA_BUNDLE
+              value: "/etc/certdax/ca/ca.crt"
             {{- end }}
           ports:
             - name: health
               containerPort: 8081
               protocol: TCP
-          {{- if .Values.vault.enabled }}
+          {{- if or .Values.vault.enabled $caBundle }}
           volumeMounts:
+            {{- if .Values.vault.enabled }}
             - name: state
               mountPath: /var/lib/certdax-operator
+            {{- end }}
+            {{- if $caBundle }}
             - name: ca-bundle
               mountPath: /etc/certdax/ca
               readOnly: true
+            {{- end }}
           {{- end }}
           livenessProbe:
             httpGet:
@@ -138,16 +146,20 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if .Values.vault.enabled }}
+      {{- if or .Values.vault.enabled $caBundle }}
       volumes:
+        {{- if .Values.vault.enabled }}
         - name: state
           emptyDir: {}
+        {{- end }}
+        {{- if $caBundle }}
         - name: ca-bundle
           secret:
             secretName: {{ if .Values.certdax.existingCABundleSecret }}{{ .Values.certdax.existingCABundleSecret }}{{ else }}{{ include "certdax-operator.fullname" . }}-ca{{ end }}
             items:
               - key: ca-bundle
                 path: ca.crt
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

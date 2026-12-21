@@ -163,8 +163,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Set up the CertDax API client
+	// Set up the CertDax API client. CERTDAX_CA_BUNDLE (a file or inline PEM)
+	// is trusted on top of the system roots, so the API can sit behind an
+	// internal CA in token mode too, not only with Vault enrolment.
+	caBundle := readMaybeFile(os.Getenv("CERTDAX_CA_BUNDLE"))
 	certdaxClient := certdax.NewClient(apiURL, apiKey)
+	if caBundle != "" {
+		certdaxClient = certdax.NewClientWithCA(apiURL, apiKey, []byte(caBundle))
+	}
 
 	// Start heartbeat goroutine
 	operatorToken := os.Getenv("CERTDAX_OPERATOR_TOKEN")
@@ -274,6 +280,9 @@ func buildHeartbeatClient(apiURL, operatorToken string, log logr.Logger) (*certd
 	}
 	if operatorToken != "" {
 		log.Info("Using legacy bearer-token heartbeat (no VAULT_ADDR set)")
+		if ca := readMaybeFile(os.Getenv("CERTDAX_CA_BUNDLE")); ca != "" {
+			return certdax.NewClientWithCA(apiURL, operatorToken, []byte(ca)), nil, nil
+		}
 		return certdax.NewClient(apiURL, operatorToken), nil, nil
 	}
 	return nil, nil, nil
