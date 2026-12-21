@@ -126,7 +126,9 @@ make up                  # Linux / macOS
 # or:
 setup.cmd                # Windows (no `make` required)
 
-# Open your browser and create the first admin account.
+# Open your browser and create the first admin account. The setup wizard asks
+# for the one-time setup token that bootstrap printed (also in .env as
+# CERTDAX_SETUP_TOKEN).
 ```
 
 If you prefer running the steps yourself:
@@ -274,7 +276,9 @@ helm install certdax certdax/certdax \
   --set ingress.host=certdax.example.com \
   --set ingress.className=nginx
 
-# 3. Open your browser and create the first admin account
+# 3. Open your browser and create the first admin account. The setup wizard
+#    asks for a one-time setup token; the backend prints it in its log:
+kubectl logs deploy/certdax-backend -n certdax | grep 'Setup token'
 ```
 
 For TLS, add `--set ingress.tls.enabled=true --set ingress.tls.secretName=certdax-tls` (e.g. via cert-manager or the CertDax operator).
@@ -654,7 +658,7 @@ Open http://localhost:5173 in your browser.
 
 ## First Use
 
-1. Open the application and create the first admin account
+1. Open the application and create the first admin account. The setup wizard first asks for the **one-time setup token**, so that nobody else can claim a fresh install. Find it in the output of `bootstrap.sh`/`install.sh`, as `CERTDAX_SETUP_TOKEN` in `.env`, or in the backend log: `docker compose logs backend | grep 'Setup token'` (Kubernetes: `kubectl logs deploy/<release>-backend | grep 'Setup token'`). After the first admin exists the token has no use anymore.
 2. Go to **Settings** → configure SMTP for email notifications (optional)
 3. Go to **Settings** → configure OIDC/SSO for single sign-on (optional)
 4. Go to **Providers** and add a DNS provider (e.g. Cloudflare) and/or Certificate Authority
@@ -1375,7 +1379,7 @@ backend certdax
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/auth/register` | POST | Create first admin account |
+| `/api/auth/register` | POST | Create first admin account (needs the one-time `setup_token`) |
 | `/api/auth/login` | POST | Login |
 | `/api/certificates` | GET | List ACME certificates |
 | `/api/certificates/request` | POST | Request new ACME certificate |

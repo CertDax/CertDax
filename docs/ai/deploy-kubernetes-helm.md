@@ -164,7 +164,10 @@ With `agentService` enabled:
 2. **Make sure the cluster backup covers CertDax:** the PostgreSQL PVC (or
    the external database), the OpenBao data PVC(s) and the keys Secret, kept
    apart from the volume backups.
-3. **Open the dashboard and create the first admin account.**
+3. **Open the dashboard and create the first admin account.** The setup
+   wizard asks for a one-time setup token. Get it with
+   `kubectl logs deploy/<release>-backend -n <namespace> | grep 'Setup token'`
+   and give it to the user; do not create the admin account yourself.
 
 ## 7. Common problems
 

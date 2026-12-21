@@ -76,7 +76,8 @@ function ProtectedRoute() {
         .then(({ data }) => {
           if (data.needs_setup) {
             localStorage.removeItem('token');
-            setRedirect('/setup');
+            // Keep ?token=… so the setup wizard can pre-fill the setup token.
+            setRedirect('/setup' + location.search);
           } else if (!token) {
             // Remember where the user was headed (e.g. a notification
             // deep-link) so login can return them there.

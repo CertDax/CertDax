@@ -196,7 +196,11 @@ Tell the user to do these two things now:
    and to remove the plaintext copy from the host afterwards.
 
 2. **Open the dashboard and create the first admin account.** The Setup
-   Wizard then asks for the public URLs and the ACME contact e-mail.
+   Wizard first asks for the one-time setup token: `CERTDAX_SETUP_TOKEN` in
+   `/opt/certdax/.env`, also printed by the installer and in
+   `docker compose logs backend | grep 'Setup token'`. Give it to the user;
+   do not create the admin account yourself. The wizard then asks for the
+   public URLs and the ACME contact e-mail.
 
 ## 8. Upgrade
 

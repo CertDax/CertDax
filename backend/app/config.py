@@ -164,6 +164,12 @@ class Settings(BaseSettings):
     # and configure on **both** sides identically.
     CERTDAX_ACME_SERVER_TOKEN: str = ""
 
+    # One-time token that protects the creation of the first admin
+    # account (setup wizard / POST /api/auth/register). Empty: a token is
+    # derived from SECRET_KEY and logged at startup while no user exists.
+    # bootstrap.sh generates one in .env. See app.services.setup_token.
+    CERTDAX_SETUP_TOKEN: str = ""
+
     # Override for the resolver OpenBao uses when validating dns-01
     # challenges. Empty value (default) auto-resolves to
     # ``certdax-acme-server:53`` — the bundled resolver's Compose

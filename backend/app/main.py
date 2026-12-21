@@ -67,11 +67,23 @@ async def lifespan(app: FastAPI):
         ) from exc
     init_db()
     seed_default_cas()
+    _log_setup_token()
     _sync_acme_marker()
     _refresh_acme_dns_resolver()
     start_scheduler()
     yield
     stop_scheduler()
+
+
+def _log_setup_token() -> None:
+    """Log the one-time setup token while no admin account exists yet."""
+    from app.database import SessionLocal
+    from app.models.user import User
+    from app.services import setup_token
+
+    with SessionLocal() as db:
+        has_users = db.query(User.id).first() is not None
+    setup_token.log_if_setup_pending(has_users)
 
 
 def _sync_acme_marker() -> None:

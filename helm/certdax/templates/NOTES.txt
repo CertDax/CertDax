@@ -41,7 +41,10 @@ Then open http://localhost:8080 in your browser.
 {{- end }}
 
 First-time setup:
-  1. Open CertDax and create your admin account
+  1. Open CertDax and create your admin account. The setup wizard asks for
+     a one-time setup token; the backend prints it in its log:
+
+       kubectl logs deploy/{{ include "certdax.fullname" . }}-backend -n {{ .Release.Namespace }} | grep 'Setup token'
   2. Go to Settings → configure SMTP for email notifications (optional)
   3. Go to Providers → add a DNS provider or Certificate Authority
   4. Go to Certificates → request your first certificate

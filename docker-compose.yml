@@ -275,6 +275,9 @@ services:
       # whitelist and no hard-coded localhost. Set explicitly only
       # when Vault lives on a different domain.
       VAULT_AGENT_ADDR: ${VAULT_AGENT_ADDR:-}
+      # One-time token the setup wizard asks for before it creates the
+      # first admin. Empty: derived from SECRET_KEY and logged at startup.
+      CERTDAX_SETUP_TOKEN: ${CERTDAX_SETUP_TOKEN:-}
       VAULT_AUTH_METHOD: approle
       VAULT_BOOTSTRAP_DIR: /vault-bootstrap
       AGENT_BACKEND_URL: ${AGENT_BACKEND_URL:-https://localhost:10443}
