@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, User, Mail, ChevronRight, ChevronLeft, Check, Rocket, Globe, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Lock, User, Mail, ChevronRight, ChevronLeft, Check, Rocket, Globe, RefreshCw, AlertTriangle, KeyRound } from 'lucide-react';
 import api from '../services/api';
 import { scheduleSessionExpiry } from '../services/session';
 
@@ -13,6 +13,13 @@ export default function Setup() {
   const [step, setStep] = useState<Step>('welcome');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // One-time setup token (Step 0). The installer prints a link with
+  // ?token=…; take it from there and drop it from the address bar.
+  const [setupToken, setSetupToken] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get('token') || ''; } catch { return ''; }
+  });
+  const [tokenRequired, setTokenRequired] = useState(true);
 
   // Public URL (Step 1) â€” used for agent install scripts and password
   // reset emails. Defaults to the URL the wizard itself was loaded from.
@@ -50,8 +57,16 @@ export default function Setup() {
   const [selfUpdate, setSelfUpdate] = useState<SelfUpdateEnv | null>(null);
 
   useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('token')) {
+        url.searchParams.delete('token');
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+    } catch {}
     api.get('/setup/status').then(({ data }) => {
       setApiBaseUrlFromEnv(!!data.api_base_url_from_env);
+      if (data.setup_token_required === false) setTokenRequired(false);
       if (data.timezones) setTimezones(data.timezones);
       if (data.self_update) setSelfUpdate(data.self_update as SelfUpdateEnv);
     }).catch(() => {});
@@ -65,12 +80,35 @@ export default function Setup() {
   const steps: Step[] = ['welcome', 'domain', 'admin', 'smtp', 'updates', 'complete'];
   const stepIndex = steps.indexOf(step);
 
+  const errorDetail = (err: unknown, fallback: string) => {
+    if (err && typeof err === 'object' && 'response' in err) {
+      const axiosErr = err as { response?: { data?: { detail?: string } } };
+      return axiosErr.response?.data?.detail || fallback;
+    }
+    return fallback;
+  };
+
+  const handleCheckToken = async () => {
+    setError('');
+    if (!tokenRequired) { setStep('domain'); return; }
+    setLoading(true);
+    try {
+      await api.post('/setup/check-token', { setup_token: setupToken.trim() });
+      setStep('domain');
+    } catch (err: unknown) {
+      setError(errorDetail(err, 'The setup token could not be checked'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleComplete = async () => {
     setError('');
     setLoading(true);
 
     try {
       const body: Record<string, unknown> = {
+        setup_token: setupToken.trim(),
         admin: { username, email, password },
       };
 
@@ -96,12 +134,7 @@ export default function Setup() {
       scheduleSessionExpiry();
       setStep('complete');
     } catch (err: unknown) {
-      if (err && typeof err === 'object' && 'response' in err) {
-        const axiosErr = err as { response?: { data?: { detail?: string } } };
-        setError(axiosErr.response?.data?.detail || 'An error occurred');
-      } else {
-        setError('An error occurred');
-      }
+      setError(errorDetail(err, 'An error occurred'));
     } finally {
       setLoading(false);
     }
@@ -179,12 +212,37 @@ export default function Setup() {
                   <span>Optionally configure your email server</span>
                 </div>
               </div>
+              {tokenRequired && (
+                <div className="mt-6 text-left">
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    <KeyRound className="w-4 h-4 inline mr-1 -mt-0.5" />
+                    Setup token
+                  </label>
+                  <input
+                    type="text"
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && setupToken.trim()) handleCheckToken(); }}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="Paste the setup token"
+                    className="w-full px-4 py-2.5 border border-slate-300 rounded-lg font-mono text-sm focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none"
+                  />
+                  <p className="text-xs text-slate-400 mt-1">
+                    Only someone with access to the server can create the first admin. The installer printed
+                    the token; you also find it as <code className="font-mono">CERTDAX_SETUP_TOKEN</code> in{' '}
+                    <code className="font-mono">.env</code>, or with{' '}
+                    <code className="font-mono">docker compose logs backend | grep 'Setup token'</code>.
+                  </p>
+                </div>
+              )}
               <button
-                onClick={() => setStep('domain')}
-                className="mt-8 w-full flex items-center justify-center gap-2 bg-emerald-500 text-white py-3 rounded-lg hover:bg-emerald-600 transition-colors font-medium"
+                onClick={handleCheckToken}
+                disabled={loading || (tokenRequired && !setupToken.trim())}
+                className="mt-8 w-full flex items-center justify-center gap-2 bg-emerald-500 text-white py-3 rounded-lg hover:bg-emerald-600 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Get started
-                <ChevronRight className="w-4 h-4" />
+                {loading ? 'Checking...' : 'Get started'}
+                {!loading && <ChevronRight className="w-4 h-4" />}
               </button>
             </div>
           )}

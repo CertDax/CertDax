@@ -10,6 +10,8 @@ class RegisterRequest(BaseModel):
     username: str
     email: str
     password: str
+    # One-time setup token; required because this creates the first admin.
+    setup_token: str | None = None
 
 
 class TokenResponse(BaseModel):

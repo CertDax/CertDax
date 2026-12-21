@@ -8,7 +8,7 @@ from app.database import get_db
 from app.models.group import Group
 from app.models.smtp_settings import SmtpSettings
 from app.models.user import User
-from app.services import secret_store
+from app.services import secret_store, setup_token
 
 router = APIRouter()
 
@@ -29,7 +29,12 @@ class SetupSmtpRequest(BaseModel):
     from_name: str | None = None
 
 
+class SetupTokenRequest(BaseModel):
+    setup_token: str | None = None
+
+
 class SetupRequest(BaseModel):
+    setup_token: str | None = None
     admin: SetupAdminRequest
     smtp: SetupSmtpRequest | None = None
     default_cas_enabled: bool = True
@@ -45,6 +50,8 @@ def setup_status(db: Session = Depends(get_db)):
     has_users = db.query(User).first() is not None
     resp = {
         "needs_setup": not has_users,
+        # The first admin can only be created with the one-time setup token.
+        "setup_token_required": not has_users,
         "api_base_url_from_env": bool(app_config.API_BASE_URL),
     }
     if not has_users:
@@ -55,12 +62,30 @@ def setup_status(db: Session = Depends(get_db)):
     return resp
 
 
+@router.post("/check-token")
+def check_setup_token(req: SetupTokenRequest, db: Session = Depends(get_db)):
+    """Check the one-time setup token before the wizard asks for the admin details.
+
+    Returns ``{"valid": true}``, or 403 for a missing or wrong token. Closed
+    (400) once setup has been completed.
+    """
+    if db.query(User).first() is not None:
+        raise HTTPException(status_code=400, detail="Setup has already been completed")
+    setup_token.require_valid(req.setup_token)
+    return {"valid": True}
+
+
 @router.post("/complete")
 def complete_setup(req: SetupRequest, db: Session = Depends(get_db)):
-    """Complete the initial setup: create admin account and optionally configure SMTP."""
+    """Complete the initial setup: create admin account and optionally configure SMTP.
+
+    Requires the one-time setup token (``setup_token``); see
+    :mod:`app.services.setup_token`.
+    """
     # Ensure setup hasn't already been completed
     if db.query(User).first() is not None:
         raise HTTPException(status_code=400, detail="Setup has already been completed")
+    setup_token.require_valid(req.setup_token)
 
     # Ensure default group exists
     default_group = db.query(Group).first()

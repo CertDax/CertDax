@@ -29,7 +29,7 @@ from app.api.deps import (
     get_user_for_totp_required,
     require_audit_unlock,
 )
-from app.services import audit_service, secret_store
+from app.services import audit_service, secret_store, setup_token
 
 router = APIRouter()
 
@@ -106,13 +106,18 @@ def needs_setup(db: Session = Depends(get_db)):
 
 @router.post("/register", response_model=TokenResponse)
 def register(req: RegisterRequest, db: Session = Depends(get_db)):
+    """Create the first admin account of a new installation.
+
+    Only works while CertDax has no users, and only with the one-time
+    setup token (``setup_token``). After that it returns 400.
+    """
     user_count = db.query(User).count()
     if user_count > 0:
-        existing_user = db.query(User).first()
         raise HTTPException(
             status_code=400,
             detail="Registration closed. Please ask an admin to create your account.",
         )
+    setup_token.require_valid(req.setup_token)
 
     if db.query(User).filter(User.username == req.username).first():
         raise HTTPException(status_code=400, detail="Username already taken")
