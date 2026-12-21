@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.9.0 — 2026-12-21
+
+### ✨ Features
+- feat(operator): keep Vault identity across reschedules and renew it (3037696)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.9.0 (7dd1c6b)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.8.0...v7.9.0)
+
+---
+
+
 ## v7.8.0 — 2026-12-21
 
 ### ✨ Features
