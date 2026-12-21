@@ -28,6 +28,7 @@ import {
   ChevronRight,
   Plus,
   X,
+  KeyRound,
 } from 'lucide-react';
 import api from '../services/api';
 import type { K8sOperator, Certificate, SelfSignedCertificate } from '../types';
@@ -76,7 +77,7 @@ export default function K8sOperatorDetailPage() {
       };
     } | null) ?? {}
   );
-  const [credentials] = useState<{
+  const [credentials, setCredentials] = useState<{
     operatorToken?: string;
     apiKey?: string;
     enrolment?: {
@@ -353,6 +354,18 @@ export default function K8sOperatorDetailPage() {
     }
   };
 
+  const handleReenrol = async () => {
+    if (!confirm('Issue a new Vault enrolment bundle? The previous bundle stops working. The new wrap token is single-use and valid for 10 minutes, so install or update the operator right after.')) return;
+    try {
+      const { data } = await api.post(`/k8s-operators/${id}/enroll`);
+      setCredentials((c) => ({ ...c, enrolment: data }));
+      setShowSetupGuide(true);
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: string } }; message?: string };
+      alert(e?.response?.data?.detail || e?.message || 'Failed to issue enrolment bundle');
+    }
+  };
+
   const handleRegenerateToken = async () => {
     if (!confirm('Regenerate operator token? The current token will stop working immediately.')) return;
     const { data } = await api.post(`/k8s-operators/${id}/regenerate-token`);
@@ -516,6 +529,13 @@ export default function K8sOperatorDetailPage() {
             Regenerate token
           </button>
           <button
+            onClick={handleReenrol}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg text-sm font-medium transition-colors"
+          >
+            <KeyRound className="w-4 h-4" />
+            New enrolment
+          </button>
+          <button
             onClick={() => setShowLogsModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 text-sm font-medium transition-colors"
           >
@@ -662,8 +682,8 @@ kubectl rollout restart deployment certdax-operator -n certdax-system`,
         </div>
       )}
 
-      {/* Install Guide - only shown when operator hasn't connected yet */}
-      {!operator.last_seen && (
+      {/* Install Guide - shown until the operator connects, or right after a new enrolment */}
+      {(!operator.last_seen || credentials.enrolment) && (
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 mb-6 overflow-hidden">
         <button
           onClick={() => setShowSetupGuide(!showSetupGuide)}

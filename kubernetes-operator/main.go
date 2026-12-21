@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -174,7 +176,7 @@ func main() {
 
 	// Start heartbeat goroutine
 	operatorToken := os.Getenv("CERTDAX_OPERATOR_TOKEN")
-	heartbeatClient, mtlsResult, mtlsErr := buildHeartbeatClient(apiURL, operatorToken, setupLog)
+	heartbeatClient, mtlsResult, enrolCfg, mtlsErr := buildHeartbeatClient(apiURL, operatorToken, setupLog)
 	// If Vault enrolment provided a CA chain that signs the backend
 	// frontend certificate, also use it to verify the regular
 	// cert-fetching client. The cert-fetch path goes over the public
@@ -217,6 +219,9 @@ func main() {
 		k8sClient := mgr.GetClient()
 		go runHeartbeat(heartbeatClient, k8sClient, namespace, 30*time.Second, logBuf)
 		setupLog.Info("Heartbeat reporting enabled")
+		if enrolCfg != nil && mtlsResult != nil {
+			go runEnrolmentMaintenance(enrolCfg, mtlsResult, heartbeatClient, 10*time.Minute)
+		}
 	} else if mtlsErr != nil {
 		setupLog.Error(mtlsErr, "Heartbeat disabled — Vault enrolment failed and no fallback token set")
 	} else {
@@ -238,27 +243,9 @@ func main() {
 //     installs that haven't been re-enrolled keep talking until the
 //     operator is upgraded chart-side.
 //  3. Nothing — heartbeat is disabled and the operator runs reconcile-only.
-func buildHeartbeatClient(apiURL, operatorToken string, log logr.Logger) (*certdax.Client, *enrol.Result, error) {
+func buildHeartbeatClient(apiURL, operatorToken string, log logr.Logger) (*certdax.Client, *enrol.Result, *enrol.Config, error) {
 	vaultAddr := strings.TrimSpace(os.Getenv("VAULT_ADDR"))
 	if vaultAddr != "" {
-		cfg := &enrol.Config{
-			StateDir:   envDefault("CERTDAX_STATE_DIR", "/var/lib/certdax-operator"),
-			VaultAddr:  vaultAddr,
-			RoleID:     os.Getenv("VAULT_ROLE_ID"),
-			WrapToken:  os.Getenv("VAULT_WRAP_TOKEN"),
-			CAChainPEM: readMaybeFile(os.Getenv("CERTDAX_CA_BUNDLE")),
-			PKIMount:   envDefault("VAULT_PKI_MOUNT", "pki_internal"),
-			PKIRole:    envDefault("VAULT_PKI_ROLE", "operator"),
-			CommonName: os.Getenv("OPERATOR_CN"),
-			CertTTL:    envDefault("OPERATOR_CERT_TTL", "24h"),
-		}
-		if cfg.CommonName == "" {
-			return nil, nil, fmt.Errorf("OPERATOR_CN is required when VAULT_ADDR is set")
-		}
-		res, err := enrol.EnsureCertificate(cfg)
-		if err != nil {
-			return nil, nil, fmt.Errorf("vault enrolment: %w", err)
-		}
 		// The mTLS heartbeat does not go through the public Let's
 		// Encrypt ingress — that ingress terminates TLS and would
 		// strip the client cert. Instead we hit the dedicated mTLS
@@ -270,22 +257,78 @@ func buildHeartbeatClient(apiURL, operatorToken string, log logr.Logger) (*certd
 		if mtlsURL == "" {
 			mtlsURL = apiURL
 		}
+		cfg := &enrol.Config{
+			StateDir:   envDefault("CERTDAX_STATE_DIR", "/var/lib/certdax-operator"),
+			VaultAddr:  vaultAddr,
+			RoleID:     os.Getenv("VAULT_ROLE_ID"),
+			WrapToken:  os.Getenv("VAULT_WRAP_TOKEN"),
+			CAChainPEM: readMaybeFile(os.Getenv("CERTDAX_CA_BUNDLE")),
+			PKIMount:   envDefault("VAULT_PKI_MOUNT", "pki_internal"),
+			PKIRole:    envDefault("VAULT_PKI_ROLE", "operator"),
+			CommonName: os.Getenv("OPERATOR_CN"),
+			CertTTL:    envDefault("OPERATOR_CERT_TTL", "24h"),
+			Log:        ctrl.Log.WithName("enrol"),
+			Recover: func(cert tls.Certificate, roots *x509.CertPool) (string, string, error) {
+				return certdax.NewMTLSClient(mtlsURL, cert, roots).RecoverToken()
+			},
+		}
+		if cfg.CommonName == "" {
+			return nil, nil, nil, fmt.Errorf("OPERATOR_CN is required when VAULT_ADDR is set")
+		}
+		// Mirror the enrolment state into a Secret so a rescheduled pod
+		// keeps its identity (the wrap token is single-use).
+		if name := strings.TrimSpace(os.Getenv("CERTDAX_STATE_SECRET")); name != "" {
+			ns := os.Getenv("POD_NAMESPACE")
+			if ns == "" {
+				return nil, nil, nil, fmt.Errorf("POD_NAMESPACE is required when CERTDAX_STATE_SECRET is set")
+			}
+			direct, err := client.New(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("kubernetes client for enrolment state: %w", err)
+			}
+			cfg.Store = &enrol.SecretStore{Client: direct, Namespace: ns, Name: name}
+		}
+		res, err := enrol.EnsureCertificate(cfg)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("vault enrolment: %w", err)
+		}
 		log.Info("Vault enrolment succeeded; using mTLS for heartbeat",
 			"commonName", cfg.CommonName,
 			"mtlsURL", mtlsURL,
 			"serial", res.Serial,
 			"notAfter", res.NotAfter.Format(time.RFC3339),
 		)
-		return certdax.NewMTLSClient(mtlsURL, res.Certificate, res.RootCAs), res, nil
+		return certdax.NewMTLSClient(mtlsURL, res.Certificate, res.RootCAs), res, cfg, nil
 	}
 	if operatorToken != "" {
 		log.Info("Using legacy bearer-token heartbeat (no VAULT_ADDR set)")
 		if ca := readMaybeFile(os.Getenv("CERTDAX_CA_BUNDLE")); ca != "" {
-			return certdax.NewClientWithCA(apiURL, operatorToken, []byte(ca)), nil, nil
+			return certdax.NewClientWithCA(apiURL, operatorToken, []byte(ca)), nil, nil, nil
 		}
-		return certdax.NewClient(apiURL, operatorToken), nil, nil
+		return certdax.NewClient(apiURL, operatorToken), nil, nil, nil
 	}
-	return nil, nil, nil
+	return nil, nil, nil, nil
+}
+
+// runEnrolmentMaintenance keeps the periodic Vault token alive and
+// renews the mTLS client cert at half its lifetime, swapping it into
+// the heartbeat client. Without it the cert expires after its TTL and
+// the operator drops offline.
+func runEnrolmentMaintenance(cfg *enrol.Config, res *enrol.Result, hb *certdax.Client, interval time.Duration) {
+	logger := ctrl.Log.WithName("enrol")
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		next, err := enrol.Maintain(cfg, res)
+		if err != nil {
+			logger.Error(err, "Enrolment maintenance failed; retrying", "certNotAfter", res.NotAfter.Format(time.RFC3339))
+			continue
+		}
+		if next != res {
+			hb.SetClientCertificate(next.Certificate)
+			res = next
+		}
+	}
 }
 
 func envDefault(key, def string) string {

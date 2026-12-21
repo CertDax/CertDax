@@ -74,6 +74,13 @@ vault:
   certTTL: "24h"
   # Use an existing secret with keys: role-id, wrap-token (both single-use).
   existingSecret: ""
+  # Secret (in the release namespace) the operator writes its enrolment
+  # state to: client cert + key and Vault token. Without it a rescheduled
+  # pod (eviction, drain) loses its identity and needs a new enrolment
+  # bundle. Created by the operator itself, so `helm uninstall` leaves it
+  # behind; delete it by hand when removing the operator for good.
+  # Default: <fullname>-state.
+  stateSecret: ""
 
 # Cluster name for identification in CertDax dashboard
 clusterName: ""

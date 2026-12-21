@@ -9,11 +9,22 @@
 //	CERTDAX_CA_BUNDLE — PEM chain of the internal CA, also signs the backend cert
 //	OPERATOR_CN       — common_name to request from pki_internal/issue/operator
 //
-// On every restart we either re-use a cached <state>/cert.pem (when
-// it still has more than half its lifetime left) or perform the full
-// dance: unwrap → AppRole login → PKI issue → persist. The cached
-// Vault token is used for renew-self when present so a quick restart
-// does not spend the (single-use) wrap token again.
+// On every restart we either re-use a cached cert (when it still has
+// more than half its lifetime left) or perform the full dance:
+// unwrap → AppRole login → PKI issue → persist. The cached Vault token
+// is used for renew-self when present so a restart does not spend the
+// (single-use) wrap token again.
+//
+// The state lives in a directory (an emptyDir in the chart) and, when a
+// Store is configured, is mirrored into a Kubernetes Secret. Without
+// that mirror a rescheduled pod (eviction, node drain, VPA) would lose
+// its identity, and the already-consumed wrap token cannot bring it back.
+//
+// While running, Maintain keeps the periodic Vault token alive and
+// renews the client cert at half its lifetime. When the token can no
+// longer be renewed, the still-valid client cert proves our identity to
+// the backend's mTLS-only recover-token endpoint (the Recover callback),
+// which hands out a fresh wrapped secret_id.
 package enrol
 
 import (
@@ -27,6 +38,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	"github.com/certdax/kubernetes-operator/internal/vault"
 )
 
@@ -36,10 +49,27 @@ const (
 	stateCertSerial = "cert.serial"
 	stateVaultToken = "vault_token"
 	stateCAPEM      = "ca.pem"
+	// Identity of the enrolment bundle this state was created from
+	// ("<role_id>|<common_name>"). A different bundle in the env means the
+	// operator was re-enrolled, so the old state is discarded.
+	stateBootstrap = "bootstrap"
 
 	// Renew when ≤50% of lifetime remains.
 	renewThreshold = 0.5
 )
+
+var stateFiles = []string{stateCertPEM, stateCertKey, stateCertSerial, stateVaultToken, stateCAPEM, stateBootstrap}
+
+// Store mirrors the state directory somewhere that outlives the pod.
+type Store interface {
+	// Load returns the stored files, or an empty map when nothing is stored yet.
+	Load() (map[string][]byte, error)
+	Save(map[string][]byte) error
+}
+
+// RecoverFunc asks the backend for a fresh role_id + wrapped secret_id,
+// authenticating with the given (still valid) client certificate.
+type RecoverFunc func(cert tls.Certificate, roots *x509.CertPool) (roleID, wrapToken string, err error)
 
 // Config is everything the enrolment flow needs from the environment.
 type Config struct {
@@ -53,6 +83,10 @@ type Config struct {
 	PKIRole    string
 	CommonName string
 	CertTTL    string
+
+	Store   Store       // optional: persist state beyond the pod's lifetime
+	Recover RecoverFunc // optional: mTLS-authenticated token recovery
+	Log     logr.Logger // zero value discards
 }
 
 // Result is what the operator pod ultimately needs to talk mTLS to
@@ -63,8 +97,19 @@ type Result struct {
 	RootCAs     *x509.CertPool
 	CAPEM       []byte
 	Serial      string
+	NotBefore   time.Time
 	NotAfter    time.Time
 }
+
+type vaultAPI interface {
+	Unwrap(wrapToken string) (string, error)
+	AppRoleLogin(roleID, secretID string) (string, time.Duration, error)
+	RenewToken(token string) (time.Duration, error)
+	IssueCert(token, pkiMount, role, commonName, ttl string) (*vault.IssuedCert, error)
+}
+
+// vaultFactory is swapped in tests.
+var vaultFactory = func(addr string, caPEM []byte) vaultAPI { return vault.New(addr, caPEM) }
 
 // EnsureCertificate loads or refreshes the operator's mTLS client
 // certificate and returns it ready to plug into a tls.Config.
@@ -72,37 +117,85 @@ func EnsureCertificate(cfg *Config) (*Result, error) {
 	if err := ensureStateDir(cfg.StateDir); err != nil {
 		return nil, err
 	}
+	if err := restoreState(cfg); err != nil {
+		return nil, err
+	}
 
-	// Step 1: persist the bundled CA chain on first boot. Subsequent
-	// boots use the on-disk copy so a stale env var does not trump
-	// the chain that signed our existing cert.
-	caPEM, _ := readStateFile(cfg.StateDir, stateCAPEM)
-	if len(caPEM) == 0 && cfg.CAChainPEM != "" {
-		if err := writeStateFile(cfg.StateDir, stateCAPEM, []byte(cfg.CAChainPEM), 0644); err != nil {
-			return nil, fmt.Errorf("persist ca chain: %w", err)
-		}
-		caPEM = []byte(cfg.CAChainPEM)
+	// The configured bundle wins: it comes from a Secret the admin
+	// manages (e.g. a private CA for the API plus the internal CA).
+	// Fall back to the stored copy.
+	caPEM := []byte(cfg.CAChainPEM)
+	if len(caPEM) == 0 {
+		caPEM, _ = readStateFile(cfg.StateDir, stateCAPEM)
+	} else if err := writeStateFile(cfg.StateDir, stateCAPEM, caPEM, 0644); err != nil {
+		return nil, fmt.Errorf("persist ca chain: %w", err)
 	}
 	if len(caPEM) == 0 {
 		return nil, errors.New("no CA chain available — set CERTDAX_CA_BUNDLE on the operator pod")
 	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
 
-	// Step 2: do we have a usable cert on disk?
-	if cert, notAfter, serial, ok := loadCachedCert(cfg.StateDir); ok && !expiringSoon(cert, notAfter) {
-		pool := x509.NewCertPool()
-		pool.AppendCertsFromPEM(caPEM)
-		return &Result{Certificate: cert, RootCAs: pool, CAPEM: caPEM, Serial: serial, NotAfter: notAfter}, nil
+	cached, haveCached := loadCachedCert(cfg.StateDir)
+	if haveCached {
+		cached.RootCAs, cached.CAPEM = pool, caPEM
+		if !expiringSoon(cached.NotBefore, cached.NotAfter, time.Now()) {
+			persist(cfg)
+			return cached, nil
+		}
 	}
 
-	// Step 3: get a Vault token, then issue a fresh cert.
-	vc := vault.New(cfg.VaultAddr, caPEM)
-	token, err := acquireToken(cfg, vc)
+	vc := vaultFactory(cfg.VaultAddr, caPEM)
+	var current *Result
+	if haveCached && time.Now().Before(cached.NotAfter) {
+		current = cached
+	}
+	token, err := acquireToken(cfg, vc, current)
 	if err != nil {
 		return nil, err
 	}
+	res, err := issue(cfg, vc, token, pool, caPEM)
+	if err != nil {
+		return nil, err
+	}
+	persist(cfg)
+	return res, nil
+}
+
+// Maintain keeps the Vault token alive and renews the client cert when
+// half its lifetime has passed. Call it periodically, well within the
+// token period. It returns the result to use from now on: the same
+// pointer when the cert did not change.
+func Maintain(cfg *Config, current *Result) (*Result, error) {
+	vc := vaultFactory(cfg.VaultAddr, current.CAPEM)
+	token, err := acquireToken(cfg, vc, current)
+	if err != nil {
+		return current, err
+	}
+	if !expiringSoon(current.NotBefore, current.NotAfter, time.Now()) {
+		return current, nil
+	}
+	res, err := issue(cfg, vc, token, current.RootCAs, current.CAPEM)
+	if err != nil {
+		return current, err
+	}
+	persist(cfg)
+	cfg.Log.Info("Renewed operator client certificate", "serial", res.Serial, "notAfter", res.NotAfter.Format(time.RFC3339))
+	return res, nil
+}
+
+func issue(cfg *Config, vc vaultAPI, token string, pool *x509.CertPool, caPEM []byte) (*Result, error) {
 	issued, err := vc.IssueCert(token, cfg.PKIMount, cfg.PKIRole, cfg.CommonName, cfg.CertTTL)
 	if err != nil {
 		return nil, fmt.Errorf("issue client cert: %w", err)
+	}
+	tlsCert, err := tls.X509KeyPair([]byte(issued.CertPEM), []byte(issued.KeyPEM))
+	if err != nil {
+		return nil, fmt.Errorf("parse issued cert: %w", err)
+	}
+	parsed, err := x509.ParseCertificate(tlsCert.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse issued cert: %w", err)
 	}
 	if err := writeStateFile(cfg.StateDir, stateCertPEM, []byte(issued.CertPEM), 0644); err != nil {
 		return nil, fmt.Errorf("write cert.pem: %w", err)
@@ -113,89 +206,183 @@ func EnsureCertificate(cfg *Config) (*Result, error) {
 	if err := writeStateFile(cfg.StateDir, stateCertSerial, []byte(issued.Serial), 0644); err != nil {
 		return nil, fmt.Errorf("write cert.serial: %w", err)
 	}
-	if err := writeStateFile(cfg.StateDir, stateVaultToken, []byte(token), 0600); err != nil {
-		return nil, fmt.Errorf("write vault_token: %w", err)
-	}
-
-	tlsCert, err := tls.X509KeyPair([]byte(issued.CertPEM), []byte(issued.KeyPEM))
-	if err != nil {
-		return nil, fmt.Errorf("parse issued cert: %w", err)
-	}
-	parsed, _ := x509.ParseCertificate(tlsCert.Certificate[0])
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(caPEM)
-
 	return &Result{
 		Certificate: tlsCert,
 		RootCAs:     pool,
 		CAPEM:       caPEM,
 		Serial:      issued.Serial,
+		NotBefore:   parsed.NotBefore,
 		NotAfter:    parsed.NotAfter,
 	}, nil
 }
 
-func acquireToken(cfg *Config, vc *vault.Client) (string, error) {
+// acquireToken returns a usable Vault token, in order of preference:
+// the cached token (renewed), a token recovered via mTLS with the
+// still-valid current cert, or a fresh AppRole login with the wrap token.
+func acquireToken(cfg *Config, vc vaultAPI, current *Result) (string, error) {
 	if cached, err := readStateFile(cfg.StateDir, stateVaultToken); err == nil && len(cached) > 0 {
 		token := strings.TrimSpace(string(cached))
-		if _, err := vc.RenewToken(token); err == nil {
+		_, renewErr := vc.RenewToken(token)
+		if renewErr == nil {
 			return token, nil
+		}
+		cfg.Log.Info("Cached Vault token can no longer be renewed", "error", renewErr.Error())
+	}
+
+	if current != nil && cfg.Recover != nil && time.Now().Before(current.NotAfter) {
+		roleID, wrapToken, err := cfg.Recover(current.Certificate, current.RootCAs)
+		if err == nil {
+			token, loginErr := login(vc, roleID, wrapToken)
+			if loginErr == nil {
+				cfg.Log.Info("Vault token recovered via mTLS")
+				return token, saveToken(cfg, token)
+			}
+			cfg.Log.Info("Login with recovered credentials failed", "error", loginErr.Error())
+		} else {
+			cfg.Log.Info("mTLS token recovery failed", "error", err.Error())
 		}
 	}
 
-	secretID := cfg.SecretID
-	if secretID == "" {
-		if cfg.WrapToken == "" {
-			return "", errors.New("no cached vault token, no wrap_token, no secret_id — operator must be re-enrolled")
-		}
-		s, err := vc.Unwrap(cfg.WrapToken)
+	if cfg.SecretID != "" {
+		token, _, err := vc.AppRoleLogin(cfg.RoleID, cfg.SecretID)
 		if err != nil {
-			return "", fmt.Errorf("unwrap wrap_token: %w", err)
+			return "", fmt.Errorf("approle login: %w", err)
 		}
-		secretID = s
+		return token, saveToken(cfg, token)
+	}
+	if cfg.WrapToken == "" {
+		return "", errors.New("no usable vault token and no wrap_token — operator must be re-enrolled")
 	}
 	if cfg.RoleID == "" {
 		return "", errors.New("VAULT_ROLE_ID is required for AppRole login")
 	}
-	token, _, err := vc.AppRoleLogin(cfg.RoleID, secretID)
+	token, err := login(vc, cfg.RoleID, cfg.WrapToken)
+	if err != nil {
+		return "", fmt.Errorf("%w (a used or expired wrap token needs a new enrolment bundle from the dashboard)", err)
+	}
+	return token, saveToken(cfg, token)
+}
+
+func login(vc vaultAPI, roleID, wrapToken string) (string, error) {
+	if roleID == "" || wrapToken == "" {
+		return "", errors.New("role_id and wrap_token are required")
+	}
+	secretID, err := vc.Unwrap(wrapToken)
+	if err != nil {
+		return "", fmt.Errorf("unwrap wrap_token: %w", err)
+	}
+	token, _, err := vc.AppRoleLogin(roleID, secretID)
 	if err != nil {
 		return "", fmt.Errorf("approle login: %w", err)
 	}
 	return token, nil
 }
 
-// loadCachedCert returns the on-disk cert + its expiry if both files
-// parse successfully, else ok=false.
-func loadCachedCert(dir string) (tls.Certificate, time.Time, string, bool) {
+func saveToken(cfg *Config, token string) error {
+	if err := writeStateFile(cfg.StateDir, stateVaultToken, []byte(token), 0600); err != nil {
+		return fmt.Errorf("write vault_token: %w", err)
+	}
+	persist(cfg)
+	return nil
+}
+
+func bootstrapID(cfg *Config) string {
+	return cfg.RoleID + "|" + cfg.CommonName
+}
+
+// restoreState fills an empty state dir from the Store and discards
+// state that belongs to a different enrolment bundle.
+func restoreState(cfg *Config) error {
+	marker, _ := readStateFile(cfg.StateDir, stateBootstrap)
+	if len(marker) == 0 && cfg.Store != nil {
+		stored, err := cfg.Store.Load()
+		if err != nil {
+			return fmt.Errorf("load enrolment state: %w", err)
+		}
+		for _, name := range stateFiles {
+			data, ok := stored[name]
+			if !ok || len(data) == 0 {
+				continue
+			}
+			mode := os.FileMode(0644)
+			if name == stateCertKey || name == stateVaultToken {
+				mode = 0600
+			}
+			if err := writeStateFile(cfg.StateDir, name, data, mode); err != nil {
+				return fmt.Errorf("restore %s: %w", name, err)
+			}
+		}
+		if len(stored) > 0 {
+			cfg.Log.Info("Restored enrolment state from Secret")
+		}
+		marker, _ = readStateFile(cfg.StateDir, stateBootstrap)
+	}
+
+	want := bootstrapID(cfg)
+	if len(marker) > 0 && strings.TrimSpace(string(marker)) != want {
+		cfg.Log.Info("Enrolment bundle changed; discarding previous enrolment state")
+		for _, name := range stateFiles {
+			_ = os.Remove(filepath.Join(cfg.StateDir, name))
+		}
+	}
+	return writeStateFile(cfg.StateDir, stateBootstrap, []byte(want), 0644)
+}
+
+// persist mirrors the state dir into the Store. A failure is logged, not
+// returned: the operator keeps working, it only loses the state on a
+// reschedule.
+func persist(cfg *Config) {
+	if cfg.Store == nil {
+		return
+	}
+	data := map[string][]byte{}
+	for _, name := range stateFiles {
+		if b, err := readStateFile(cfg.StateDir, name); err == nil && len(b) > 0 {
+			data[name] = b
+		}
+	}
+	if err := cfg.Store.Save(data); err != nil {
+		cfg.Log.Error(err, "Could not save enrolment state; a rescheduled pod will need re-enrolment")
+	}
+}
+
+// loadCachedCert returns the on-disk cert if both files parse.
+func loadCachedCert(dir string) (*Result, bool) {
 	certPEM, err := readStateFile(dir, stateCertPEM)
 	if err != nil || len(certPEM) == 0 {
-		return tls.Certificate{}, time.Time{}, "", false
+		return nil, false
 	}
 	keyPEM, err := readStateFile(dir, stateCertKey)
 	if err != nil || len(keyPEM) == 0 {
-		return tls.Certificate{}, time.Time{}, "", false
+		return nil, false
 	}
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return tls.Certificate{}, time.Time{}, "", false
+		return nil, false
 	}
 	parsed, err := x509.ParseCertificate(cert.Certificate[0])
 	if err != nil {
-		return tls.Certificate{}, time.Time{}, "", false
+		return nil, false
 	}
 	serialBytes, _ := readStateFile(dir, stateCertSerial)
-	return cert, parsed.NotAfter, strings.TrimSpace(string(serialBytes)), true
+	return &Result{
+		Certificate: cert,
+		Serial:      strings.TrimSpace(string(serialBytes)),
+		NotBefore:   parsed.NotBefore,
+		NotAfter:    parsed.NotAfter,
+	}, true
 }
 
-func expiringSoon(_ tls.Certificate, notAfter time.Time) bool {
-	now := time.Now()
-	if now.After(notAfter) {
+// expiringSoon reports whether at most half of the cert's lifetime remains.
+func expiringSoon(notBefore, notAfter, now time.Time) bool {
+	if !now.Before(notAfter) {
 		return true
 	}
-	// We don't store NotBefore; approximate "≥50% lifetime remaining"
-	// by comparing remaining-vs-max-issuance. A 24h cert with ≤12h left
-	// is treated as expiring.
-	remaining := notAfter.Sub(now)
-	return remaining < (24*time.Hour)*time.Duration(renewThreshold*1000)/1000
+	lifetime := notAfter.Sub(notBefore)
+	if lifetime <= 0 {
+		return true
+	}
+	return notAfter.Sub(now) <= time.Duration(float64(lifetime)*renewThreshold)
 }
 
 func ensureStateDir(dir string) error {

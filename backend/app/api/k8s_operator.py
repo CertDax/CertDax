@@ -281,6 +281,48 @@ def heartbeat(
     return {"status": "ok", "desired_certificates": desired, "delete_certificates": delete_certs, "pending_uninstall": bool(operator.pending_uninstall)}
 
 
+def get_k8s_operator_mtls(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> K8sOperator:
+    """Resolve the operator from its verified mTLS client cert only.
+
+    No bearer fallback: minting new Vault credentials must require proof
+    that the caller already holds a valid operator certificate.
+    """
+    op_id = operator_id_from_mtls(request)
+    if op_id is None:
+        raise HTTPException(status_code=401, detail="mTLS client certificate required")
+    operator = db.query(K8sOperator).filter(K8sOperator.id == op_id).first()
+    if operator is None:
+        raise HTTPException(status_code=401, detail="Unknown operator certificate")
+    return operator
+
+
+@router.post("/recover-token", summary="K8s operator Vault token recovery (mTLS only)")
+def operator_recover_token(
+    db: Session = Depends(get_db),
+    operator: K8sOperator = Depends(get_k8s_operator_mtls),
+):
+    """Mint a fresh AppRole + wrapped secret_id for an operator whose Vault
+    token has been revoked or can no longer be renewed.
+
+    Mirrors ``/api/agent/recover-token``: only reachable with a still-valid
+    operator client cert (at most 24h, signed by the internal CA). Once that
+    cert has expired too, re-enrolment from the dashboard is the only way
+    back.
+    """
+    from app.services.operator_enrolment import enrol_operator
+
+    bundle = enrol_operator(operator)
+    db.commit()
+    return {
+        "role_id": bundle.role_id,
+        "wrap_token": bundle.wrap_token,
+        "wrap_ttl_seconds": bundle.wrap_ttl_seconds,
+    }
+
+
 @router.post("/uninstalled", summary="K8s operator self-uninstall acknowledgement")
 def operator_uninstalled(
     db: Session = Depends(get_db),
