@@ -275,7 +275,8 @@ export default function SelfSignedDetail() {
               <span className="text-sm text-slate-400 font-mono font-normal">ID: {cert.id}</span>
             </h1>
             <p className="text-slate-500 mt-1">
-              Self-Signed {cert.is_ca ? 'CA ' : ''}Certificate
+              {cert.imported ? 'Imported ' : 'Self-Signed '}
+              {cert.is_ca ? 'CA ' : ''}Certificate
               {cert.organization && ` — ${cert.organization}`}
             </p>
             {cert.created_by_username && (
@@ -307,6 +308,7 @@ export default function SelfSignedDetail() {
               Sign certificate
             </button>
           )}
+          {!(cert.is_ca && cert.imported) && (
           <button
             onClick={() => {
               setRenewDays(cert.validity_days);
@@ -319,6 +321,7 @@ export default function SelfSignedDetail() {
             <RefreshCw className="w-4 h-4" />
             Renew
           </button>
+          )}
           <button
             onClick={() => handleDelete()}
             className="flex items-center gap-2 px-4 py-2.5 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors text-sm font-medium"
@@ -402,7 +405,7 @@ export default function SelfSignedDetail() {
               <RefreshCw className="w-5 h-5" />
               <span className="text-sm font-medium">Auto-Renewal</span>
             </div>
-            {!editingAutoRenew && (
+            {!editingAutoRenew && !(cert.is_ca && cert.imported) && (
               <button
                 onClick={() => {
                   setAutoRenewForm({

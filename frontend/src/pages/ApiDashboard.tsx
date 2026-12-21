@@ -212,6 +212,18 @@ export default function ApiDashboard() {
   ${baseUrl}/self-signed | jq`,
     },
     {
+      title: 'Import an existing root CA',
+      method: 'POST',
+      path: '/self-signed/import',
+      description: 'Import a self-signed root CA that your clients already trust (certificate + private key, PEM). CertDax signs with the same key, so nothing new has to be trusted. Set private_key_password only for an encrypted key. An imported CA is never renewed by CertDax.',
+      curl: `jq -n --rawfile c ca.crt --rawfile k ca.key '{certificate_pem: $c, private_key_pem: $k}' | \\
+curl -s -X POST \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  --data @- \\
+  ${baseUrl}/self-signed/import | jq`,
+    },
+    {
       title: 'Create a CA-signed certificate',
       method: 'POST',
       path: '/self-signed',

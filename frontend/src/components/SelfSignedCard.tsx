@@ -102,6 +102,14 @@ export default function SelfSignedCard({ cert, linkState, onClick, titleOverride
               {cert.is_ca && (
                 <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded text-xs font-medium">CA</span>
               )}
+              {cert.imported && (
+                <span
+                  className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-xs font-medium"
+                  title="Imported: CertDax signs with this CA but never renews it"
+                >
+                  Imported
+                </span>
+              )}
               {cert.signed_by_ca_name && (
                 <span className="px-1.5 py-0.5 bg-blue-100 text-blue-700 rounded text-xs font-medium">
                   Signed by {cert.signed_by_ca_name}

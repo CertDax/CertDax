@@ -13,10 +13,12 @@ import {
   RefreshCw,
   Layers,
   ChevronLeft,
+  Upload,
 } from 'lucide-react';
 import api from '../services/api';
 import type { SelfSignedCertificate, AgentGroupInfo, DeploymentTarget, OidEntry } from '../types';
 import SelfSignedCard from '../components/SelfSignedCard';
+import ImportCaForm from '../components/ImportCaForm';
 
 export default function SelfSigned() {
   const navigate = useNavigate();
@@ -53,6 +55,7 @@ export default function SelfSigned() {
   const [statusFilter, setStatusFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [showForm, setShowForm] = useState(!!agentGroupParam || !!agentParam || !!caParam || newParam);
+  const [showImport, setShowImport] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [deleteError, setDeleteError] = useState<{ id: number; name: string; agents: string[]; deployment_count: number } | null>(null);
@@ -292,7 +295,21 @@ export default function SelfSigned() {
             Auto group
           </button>
           <button
-            onClick={() => setShowForm(!showForm)}
+            onClick={() => {
+              setShowImport(!showImport);
+              setShowForm(false);
+            }}
+            title="Import an existing root CA (certificate + private key)"
+            className="flex items-center gap-2 px-4 py-2.5 bg-white text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors text-sm font-medium"
+          >
+            <Upload className="w-4 h-4" />
+            Import CA
+          </button>
+          <button
+            onClick={() => {
+              setShowForm(!showForm);
+              setShowImport(false);
+            }}
             className="flex items-center gap-2 px-4 py-2.5 bg-amber-500 text-white rounded-lg hover:bg-amber-600 transition-colors text-sm font-medium"
           >
             {showForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
@@ -300,6 +317,8 @@ export default function SelfSigned() {
           </button>
         </div>
       </div>
+
+      {showImport && <ImportCaForm onCancel={() => setShowImport(false)} onDone={(id) => navigate(`/self-signed/${id}`)} />}
 
       {/* Create Form */}
       {showForm && (

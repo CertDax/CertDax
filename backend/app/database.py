@@ -472,6 +472,10 @@ def _migrate_db():
         if "last_renewal_attempt" not in existing_cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE self_signed_certificates ADD COLUMN last_renewal_attempt TIMESTAMP WITH TIME ZONE"))
+        # CA import: imported CAs keep their key and are never renewed by CertDax
+        if "imported" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE self_signed_certificates ADD COLUMN imported BOOLEAN DEFAULT FALSE"))
 
     # --- K8s operators migration ---
     if "k8s_operators" in existing_tables:

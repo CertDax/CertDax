@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.asymmetric.types import CertificateIssuerPrivateKeyTypes, CertificateIssuerPublicKeyTypes
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -27,10 +27,12 @@ from app.schemas.certificate import (
 )
 from app.schemas.selfsigned import (
     SelfSignedDetailResponse,
+    SelfSignedImportRequest,
     SelfSignedRequest,
     SelfSignedResponse,
 )
-from app.services import secret_store
+from app.services import audit_service, secret_store
+from app.services.ca_import import CaImportError, fingerprint_of, parse_ca_import
 
 router = APIRouter()
 
@@ -595,6 +597,110 @@ def create_self_signed(
     return resp
 
 
+IMPORTED_CA_NO_RENEW = (
+    "This CA was imported: CertDax does not renew it, because renewal creates a new key and every "
+    "client that trusts this CA would stop trusting its certificates. Renew it where it came from "
+    "and import the renewed certificate, or create a new CA in CertDax."
+)
+
+
+@router.post("/import", response_model=SelfSignedResponse, status_code=201, summary="Import an existing root CA")
+def import_ca(
+    req: SelfSignedImportRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Import an existing self-signed root CA (certificate + private key, PEM). CertDax then signs
+    new certificates with that same key, so clients that already trust the CA keep trusting what
+    CertDax issues. The key is stored encrypted like any other CertDax key and never returned by
+    this endpoint. An imported CA is never renewed by CertDax (see `imported`)."""
+    try:
+        parsed = parse_ca_import(req.certificate_pem, req.private_key_pem, req.private_key_password)
+    except CaImportError as exc:
+        audit_service.log_action(
+            action="selfsigned.ca.import",
+            user=user,
+            resource_type="self_signed",
+            success=False,
+            details={"reason": str(exc)},
+            request=request,
+            db=db,
+        )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # The same CA twice in one group would sign under two ids; refuse.
+    existing = (
+        db.query(SelfSignedCertificate)
+        .filter(
+            SelfSignedCertificate.is_ca == True,  # noqa: E712
+            SelfSignedCertificate.group_id.in_(visible_group_ids(db, user, "self_signed")),
+        )
+        .all()
+    )
+    for other in existing:
+        if fingerprint_of(other.certificate_pem) == parsed.fingerprint_sha256:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "This CA is already in CertDax", "id": other.id, "common_name": other.common_name},
+            )
+
+    record = SelfSignedCertificate(
+        common_name=parsed.common_name,
+        san_domains=None,
+        organization=parsed.organization,
+        organizational_unit=parsed.organizational_unit,
+        country=parsed.country,
+        state=parsed.state,
+        locality=parsed.locality,
+        key_type=parsed.key_type,
+        key_size=parsed.key_size,
+        validity_days=parsed.validity_days,
+        is_ca=True,
+        imported=True,
+        signed_by_ca_id=None,
+        auto_renew=False,
+        renewal_threshold_days=None,
+        custom_oids=None,
+        certificate_pem=parsed.certificate_pem,
+        private_key_pem_encrypted=secret_store.encrypt_private_key(parsed.private_key_pem),
+        issued_at=parsed.not_before,
+        expires_at=parsed.not_after,
+        group_id=user.group_id,
+        created_by_user_id=user.id,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+
+    audit_service.log_action(
+        action="selfsigned.ca.import",
+        user=user,
+        resource_type="self_signed",
+        resource_id=record.id,
+        resource_name=record.common_name,
+        details={"fingerprint_sha256": parsed.fingerprint_sha256, "key": f"{parsed.key_type}-{parsed.key_size}"},
+        request=request,
+        db=db,
+    )
+
+    from app.services.notification_service import create_notification
+    create_notification(
+        group_id=user.group_id,
+        type="selfsigned_created",
+        resource_type="self_signed",
+        resource_id=record.id,
+        title=f"CA imported: {record.common_name}",
+        message=f"CA {record.common_name} was imported by {user.display_name or user.username}.",
+        actor=user.display_name or user.username,
+        db=db,
+    )
+
+    resp = SelfSignedResponse.model_validate(record)
+    resp.created_by_username = user.display_name or user.username
+    return resp
+
+
 @router.patch("/{cert_id}", response_model=SelfSignedResponse, summary="Update certificate settings")
 def update_self_signed(
     cert_id: int,
@@ -612,6 +718,8 @@ def update_self_signed(
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
 
+    if auto_renew and cert.imported and cert.is_ca:
+        raise HTTPException(status_code=409, detail=IMPORTED_CA_NO_RENEW)
     if auto_renew is not None:
         cert.auto_renew = auto_renew
     if clear_threshold:
@@ -755,6 +863,8 @@ def renew_self_signed(
     cert = db.query(SelfSignedCertificate).filter(SelfSignedCertificate.id == cert_id, SelfSignedCertificate.group_id.in_(visible_group_ids(db, user, "self_signed"))).first()
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
+    if cert.imported and cert.is_ca:
+        raise HTTPException(status_code=409, detail=IMPORTED_CA_NO_RENEW)
 
     effective_days = validity_days if validity_days is not None else cert.validity_days
 
