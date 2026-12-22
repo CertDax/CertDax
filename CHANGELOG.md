@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.9.1 — 2026-12-22
+
+### ✨ Features
+- feat(operator): derive the operator identity from its Vault token (2ded3cd)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.9.1 (5725589)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.9.0...v7.9.1)
+
+---
+
+
 ## v7.9.0 — 2026-12-21
 
 ### ✨ Features
