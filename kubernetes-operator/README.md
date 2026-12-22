@@ -221,7 +221,7 @@ spec:
 | `secretName`       | string            | *required*   | Name of the TLS secret to create                           |
 | `secretNamespace`  | string            | CR namespace | Override namespace for the secret                          |
 | `syncInterval`     | string            | `1h`         | Re-sync interval (Go duration: `30m`, `1h`, `24h`)        |
-| `includeCA`        | bool              | `true`       | Include CA cert in `ca.crt` field of the secret            |
+| `includeCA`        | bool              | `true`       | Include CA cert in `ca.crt` field of the secret (ACME: the intermediates) |
 | `secretLabels`     | map[string]string | `{}`         | Additional labels for the TLS secret                       |
 | `secretAnnotations`| map[string]string | `{}`         | Additional annotations for the TLS secret                  |
 
@@ -242,10 +242,6 @@ When `certificateId` is `0`, the operator can request a new certificate via the 
 | `validityDays`   | int    | `365`   | Validity period (self-signed only, ACME is determined by the CA)   |
 | `keyType`        | string | `rsa` (self-signed) / `ec` (ACME) | Private key algorithm: `rsa` or `ec` |
 | `keySize`        | int    | `4096` / `256` | `2048`/`3072`/`4096` for rsa, `256`/`384` for ec (ACME: rsa `2048`/`4096`) |
-
-An ACME request that matches an existing certificate in CertDax (same names, provider, DNS provider and key
-algorithm) gets that certificate back instead of a new order, so re-creating a `CertDaxCertificate` does not
-use up the CA's rate limits.
 | `country`        | string | —       | ISO 3166-1 alpha-2 country code (e.g. `NL`)                       |
 | `state`          | string | —       | State or province name                                             |
 | `locality`       | string | —       | City or locality name                                              |
@@ -253,6 +249,24 @@ use up the CA's rate limits.
 | `organizational_unit` | string | — | Department / Organizational Unit (OU)                              |
 
 > **Note:** Subject fields (`country`, `state`, `locality`, `organization`, `organizational_unit`) are included in the CSR. Let's Encrypt ignores these fields, but other CA providers may include them in the issued certificate.
+
+An ACME request that matches an existing certificate in CertDax (same names, provider, DNS provider and key
+algorithm) gets that certificate back instead of a new order, so re-creating a `CertDaxCertificate` does not
+use up the CA's rate limits. If that certificate's last request failed, re-applying retries it.
+
+The CA (`providerId`) must be a global CA or one of the API user's groups and switched on; the DNS provider
+must belong to the API user's groups. The API user has to be in a group.
+
+#### ACME certificates in the secret
+
+- `tls.crt` holds the full chain (certificate + intermediates), as web and mail servers serve it as-is.
+  Private-CA certificates keep the certificate only; their CA is in `ca.crt`.
+- While CertDax renews, or after a renewal failed, the secret keeps the last issued certificate.
+  The status says so (`renewal in progress` / `renewal failed in CertDax: <reason>`) and the operator
+  looks again every 5 minutes.
+- A first request that failed shows CertDax's reason in the status (reason `Failed`).
+  CertDax retries failed requests of auto-renew certificates every 12 hours
+  (`ACME_ERROR_RETRY_HOURS`); Renew in the dashboard retries at once.
 
 ### Status Fields
 

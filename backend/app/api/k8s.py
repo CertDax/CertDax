@@ -96,13 +96,25 @@ def get_acme_certificate(
     )
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
-    if cert.status not in ("valid", "issued"):
+    has_material = bool(cert.certificate_pem and cert.private_key_pem_encrypted)
+    if cert.status not in _ACME_SERVABLE_STATUSES or (
+        cert.status not in ("valid", "issued") and not has_material
+    ):
+        if cert.status == "error":
+            # Failed and never issued: give the operator the reason instead of
+            # "not yet issued", so it shows in the CertDaxCertificate status.
+            raise HTTPException(
+                status_code=409,
+                detail=cert.error_message or "Certificate request failed",
+            )
         raise HTTPException(status_code=400, detail="Certificate is not yet issued")
-    if not cert.certificate_pem or not cert.private_key_pem_encrypted:
+    if not has_material:
         raise HTTPException(status_code=400, detail="Certificate has no key material")
 
     key_pem = secret_store.decrypt_private_key(cert.private_key_pem_encrypted)
 
+    # While a renewal runs or after it failed, the last issued certificate is
+    # still served (the Secret keeps working); status says what is going on.
     return {
         "id": cert.id,
         "common_name": cert.common_name,
@@ -111,7 +123,17 @@ def get_acme_certificate(
         "chain_pem": cert.chain_pem,
         "issued_at": cert.issued_at.isoformat() if cert.issued_at else None,
         "expires_at": cert.expires_at.isoformat() if cert.expires_at else None,
+        "status": cert.status,
+        "error_message": cert.error_message if cert.status == "error" else None,
     }
+
+
+# States in which the last issued ACME certificate is handed to the operator.
+# Not revoked or expired: those must not be served again.
+_ACME_SERVABLE_STATUSES = (
+    "valid", "issued", "pending", "renewing", "processing",
+    "awaiting_dns_ownership", "error",
+)
 
 
 # --- Certificate request endpoint (operator creates certs via YAML) ---
@@ -178,7 +200,7 @@ def _key_params(key_type: str | None, key_size: int | None) -> tuple[str, int]:
 
 
 # ACME certificates the operator may get back instead of a new order
-_ACME_REUSABLE_STATUSES = ("valid", "issued", "pending", "processing", "renewing", "awaiting_dns_ownership")
+_ACME_REUSABLE_STATUSES = ("valid", "issued", "pending", "processing", "renewing", "awaiting_dns_ownership", "error")
 
 
 def _acme_key_algorithm(body: "K8sCertificateRequestBody") -> str:
@@ -258,15 +280,38 @@ def request_certificate_from_operator(
         # --- ACME certificate request ---
         if not body.provider_id:
             raise HTTPException(status_code=400, detail="providerId is required for ACME certificates")
+        if user.group_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="The operator's API user is not in a group; add it to a group in CertDax",
+            )
 
+        from sqlalchemy import or_
         from app.models.certificate import CertificateAuthority
+        from app.models.provider import DnsProvider
         from app.services.certificate_service import trigger_certificate_request
 
+        # Same visibility as a request from the dashboard: a global CA or one
+        # of the caller's (shared) groups, and only CAs that are switched on.
         ca = db.query(CertificateAuthority).filter(
             CertificateAuthority.id == body.provider_id,
+            or_(
+                CertificateAuthority.group_id.in_(visible_group_ids(db, user, "providers")),
+                CertificateAuthority.group_id.is_(None),
+            ),
         ).first()
         if not ca:
             raise HTTPException(status_code=404, detail="ACME provider (CA) not found")
+        if not ca.is_active:
+            raise HTTPException(status_code=400, detail=f"ACME provider (CA) '{ca.name}' is disabled")
+        if not body.dns_provider_id:
+            raise HTTPException(status_code=400, detail="dnsProviderId is required for ACME certificates")
+        dns_provider = db.query(DnsProvider).filter(
+            DnsProvider.id == body.dns_provider_id,
+            DnsProvider.group_id.in_(visible_group_ids(db, user, "providers")),
+        ).first()
+        if not dns_provider:
+            raise HTTPException(status_code=404, detail="DNS provider not found")
 
         key_algorithm = _acme_key_algorithm(body)
 
@@ -293,6 +338,12 @@ def request_certificate_from_operator(
             if existing.reuse_key != body.reuse_key and not (body.reuse_key and existing.status == "revoked"):
                 existing.reuse_key = body.reuse_key
                 db.commit()
+            if existing.status == "error":
+                # Re-applying the CertDaxCertificate retries the failed request
+                # (instead of ordering a second certificate next to it).
+                existing.status = "renewing"
+                db.commit()
+                trigger_certificate_request(existing.id)
             return {"id": existing.id, "type": "acme", "status": existing.status}
 
         san_json = json.dumps(domains) if len(domains) > 1 else None

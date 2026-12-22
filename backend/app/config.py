@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     # for emergency CA-side guidance changes without waiting for the
     # slower renewal-check interval.
     ARI_SYNC_MINUTES: int = 2
+    # Failed ACME requests/renewals of auto-renew certificates are retried
+    # after this many hours (each failure is notified, so keep it moderate;
+    # Let's Encrypt allows 5 failed validations per hostname per hour).
+    ACME_ERROR_RETRY_HOURS: int = 12
+    # An ACME issuance still "processing" after this many minutes was
+    # interrupted (backend restart mid-issuance) and is released again.
+    ACME_STALE_PROCESSING_MINUTES: int = 30
 
     # Agent log history retention in PostgreSQL. The heartbeat path
     # prunes rows older than this window.
