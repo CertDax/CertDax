@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.1 — 2026-12-22
+
+### 🐛 Fixes
+- fix(helm): pin the operator image to the chart's appVersion (0e39932)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.1 (01f46c2)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.0...v7.10.1)
+
+---
+
+
 ## v7.10.0 — 2026-12-22
 
 ### ✨ Features
