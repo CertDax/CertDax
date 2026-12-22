@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.11.0 — 2026-12-22
+
+### ✨ Features
+- feat(acme): keep the private key on renewal (e39a267)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.11.0 (c074e1d)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.6...v7.11.0)
+
+---
+
+
 ## v7.10.6 — 2026-12-22
 
 ### 🐛 Fixes
