@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.4 — 2026-12-22
+
+### 🐛 Fixes
+- fix(k8s): reuse a self-signed certificate only for the same request (186c33f)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.4 (ec1e35a)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.3...v7.10.4)
+
+---
+
+
 ## v7.10.3 — 2026-12-22
 
 ### 🐛 Fixes
