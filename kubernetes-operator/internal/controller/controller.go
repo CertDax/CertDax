@@ -58,6 +58,12 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, err
 	}
+	if !certCR.DeletionTimestamp.IsZero() {
+		// Being deleted (e.g. its namespace is going away): writing a Secret
+		// or status now only produces "being terminated" errors.
+		logger.V(1).Info("CertDaxCertificate is being deleted, skipping", "name", certCR.Name)
+		return ctrl.Result{}, nil
+	}
 
 	// Determine sync interval
 	syncInterval := r.DefaultSync
@@ -288,12 +294,10 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 			// old secret first and recreate it.
 			if existingSecret.Type != secret.Type {
 				if err := r.Delete(ctx, existingSecret); err != nil && !errors.IsNotFound(err) {
-					r.updateStatus(ctx, &certCR, false, fmt.Sprintf("Failed to delete secret for type change: %v", err), certResp.CommonName, certResp.ExpiresAt)
-					return ctrl.Result{RequeueAfter: syncInterval}, err
+					return r.secretWriteFailed(ctx, &certCR, "Failed to delete secret for type change", err, certResp)
 				}
 				if err := r.Create(ctx, secret); err != nil {
-					r.updateStatus(ctx, &certCR, false, fmt.Sprintf("Failed to recreate secret after type change: %v", err), certResp.CommonName, certResp.ExpiresAt)
-					return ctrl.Result{RequeueAfter: syncInterval}, err
+					return r.secretWriteFailed(ctx, &certCR, "Failed to recreate secret after type change", err, certResp)
 				}
 				logger.Info("Recreated secret with new type",
 					"secret", secret.Name, "namespace", secret.Namespace, "newType", secret.Type)
@@ -305,8 +309,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 					existingSecret.OwnerReferences = secret.OwnerReferences
 				}
 				if err := r.Update(ctx, existingSecret); err != nil {
-					r.updateStatus(ctx, &certCR, false, fmt.Sprintf("Failed to update secret: %v", err), certResp.CommonName, certResp.ExpiresAt)
-					return ctrl.Result{RequeueAfter: syncInterval}, err
+					return r.secretWriteFailed(ctx, &certCR, "Failed to update secret", err, certResp)
 				}
 			}
 			if oldExpiry != "" && oldExpiry != certResp.ExpiresAt {
@@ -323,8 +326,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	} else {
 		if err := r.Create(ctx, secret); err != nil {
-			r.updateStatus(ctx, &certCR, false, fmt.Sprintf("Failed to create secret: %v", err), certResp.CommonName, certResp.ExpiresAt)
-			return ctrl.Result{RequeueAfter: syncInterval}, err
+			return r.secretWriteFailed(ctx, &certCR, "Failed to create secret", err, certResp)
 		}
 		logger.Info("TLS secret created",
 			"secret", secret.Name,
@@ -338,6 +340,34 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	r.updateStatus(ctx, &certCR, true, "Certificate synced successfully", certResp.CommonName, certResp.ExpiresAt)
 
 	return ctrl.Result{RequeueAfter: syncInterval}, nil
+}
+
+// namespaceTerminating reports whether err is the API server refusing new
+// objects because the namespace is being deleted. That is the normal end of a
+// CertDaxCertificate whose namespace is removed, not a failure.
+func namespaceTerminating(err error) bool {
+	return errors.HasStatusCause(err, corev1.NamespaceTerminatingCause)
+}
+
+// secretWriteFailed handles a failed write of the TLS Secret. A namespace
+// that is being deleted ends the reconcile quietly; anything else is recorded
+// in the status and returned as an error, so controller-runtime retries it
+// with backoff. (It ignores RequeueAfter when an error is returned, and warns
+// about the combination, so only the error is returned.)
+func (r *CertDaxCertificateReconciler) secretWriteFailed(
+	ctx context.Context,
+	certCR *certdaxv1alpha1.CertDaxCertificate,
+	what string,
+	err error,
+	certResp *certdaxclient.CertificateResponse,
+) (ctrl.Result, error) {
+	if namespaceTerminating(err) {
+		log.FromContext(ctx).V(1).Info("Namespace is being deleted, skipping secret sync",
+			"name", certCR.Name, "namespace", certCR.Namespace)
+		return ctrl.Result{}, nil
+	}
+	r.updateStatus(ctx, certCR, false, fmt.Sprintf("%s: %v", what, err), certResp.CommonName, certResp.ExpiresAt)
+	return ctrl.Result{}, err
 }
 
 func (r *CertDaxCertificateReconciler) updateStatus(
@@ -405,6 +435,9 @@ func (r *CertDaxCertificateReconciler) updateStatusWithReason(
 	}
 
 	if err := r.Status().Update(ctx, latest); err != nil {
+		if errors.IsNotFound(err) || namespaceTerminating(err) {
+			return // CR or its namespace is being deleted
+		}
 		log.FromContext(ctx).Error(err, "Failed to update CertDaxCertificate status")
 	}
 }
