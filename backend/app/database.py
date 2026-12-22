@@ -460,6 +460,11 @@ def _migrate_db():
         if "renewal_threshold_days" not in existing_cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE certificates ADD COLUMN renewal_threshold_days INTEGER"))
+        if "reuse_key" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "ALTER TABLE certificates ADD COLUMN reuse_key BOOLEAN NOT NULL DEFAULT FALSE"
+                ))
 
     if "self_signed_certificates" in existing_tables:
         existing_cols = {c["name"] for c in inspector.get_columns("self_signed_certificates")}

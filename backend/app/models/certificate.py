@@ -73,6 +73,11 @@ class Certificate(Base):
         DateTime(timezone=True), nullable=True, index=True
     )
     auto_renew: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Keep the private key on renewal (one key for the life of the
+    # certificate). Needed when the key is pinned elsewhere, e.g. a DANE
+    # TLSA record "3 1 1" for a mail server. Off by default: a fresh key per
+    # issuance is the safer choice. Revoking the certificate turns it off.
+    reuse_key: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     renewal_threshold_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_renewal_attempt: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

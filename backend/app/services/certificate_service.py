@@ -20,6 +20,7 @@ from app.services.dns_providers import get_dns_provider
 from app.services import secret_store
 from app.utils.crypto import (
     generate_ec_key,
+    key_matches_algorithm,
     load_private_key,
     parse_certificate_subject_fields,
     parse_certificate_dates,
@@ -27,6 +28,28 @@ from app.utils.crypto import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def reusable_private_key(cert: Certificate):
+    """The stored private key of ``cert`` when it should be reused for the next
+    issuance, else None (then the ACME client makes a new one).
+
+    Only with reuse_key on, a stored key, not revoked, and a key that still
+    matches the requested algorithm (a changed algorithm means a new key).
+    """
+    if not getattr(cert, "reuse_key", False) or not cert.private_key_pem_encrypted:
+        return None
+    if cert.status == "revoked":
+        return None
+    try:
+        key = load_private_key(secret_store.decrypt_private_key(cert.private_key_pem_encrypted))
+    except Exception:
+        logger.warning("Certificate %s: stored key unreadable, issuing with a new key", cert.id, exc_info=True)
+        return None
+    if not key_matches_algorithm(key, cert.key_algorithm):
+        logger.info("Certificate %s: key algorithm changed to %s, issuing with a new key", cert.id, cert.key_algorithm)
+        return None
+    return key
 
 
 async def process_certificate_request(cert_id: int):
@@ -241,6 +264,7 @@ async def process_certificate_request(cert_id: int):
                 organizational_unit=cert.organizational_unit,
                 key_algorithm=cert.key_algorithm,
                 replaces=replaces_cert_id,
+                private_key=reusable_private_key(cert),
             )
 
             issued_at, expires_at = parse_certificate_dates(cert_pem)
@@ -497,6 +521,8 @@ async def process_certificate_revoke(cert_id: int):
             await acme.revoke_certificate(cert.certificate_pem)
 
             cert.status = "revoked"
+            # A revoked certificate's key must never come back
+            cert.reuse_key = False
             cert.error_message = None
             db.commit()
 

@@ -238,9 +238,14 @@ When `certificateId` is `0`, the operator can request a new certificate via the 
 | `caId`           | int    | —       | CA certificate ID for CA-signed self-signed certs                  |
 | `isCA`           | bool   | `false` | Create a CA certificate instead of a regular certificate           |
 | `autoRenew`      | bool   | `true`  | Enable automatic renewal in CertDax                                |
+| `reuseKey`       | bool   | `false` | ACME: keep the private key on renewal, for a pinned key (e.g. a DANE TLSA `3 1 1` record). Revoking the certificate turns it off |
 | `validityDays`   | int    | `365`   | Validity period (self-signed only, ACME is determined by the CA)   |
-| `keyType`        | string | `rsa`   | Private key algorithm, self-signed only: `rsa` or `ec`             |
-| `keySize`        | int    | `4096` / `256` | `2048`/`3072`/`4096` for rsa, `256`/`384` for ec          |
+| `keyType`        | string | `rsa` (self-signed) / `ec` (ACME) | Private key algorithm: `rsa` or `ec` |
+| `keySize`        | int    | `4096` / `256` | `2048`/`3072`/`4096` for rsa, `256`/`384` for ec (ACME: rsa `2048`/`4096`) |
+
+An ACME request that matches an existing certificate in CertDax (same names, provider, DNS provider and key
+algorithm) gets that certificate back instead of a new order, so re-creating a `CertDaxCertificate` does not
+use up the CA's rate limits.
 | `country`        | string | —       | ISO 3166-1 alpha-2 country code (e.g. `NL`)                       |
 | `state`          | string | —       | State or province name                                             |
 | `locality`       | string | —       | City or locality name                                              |

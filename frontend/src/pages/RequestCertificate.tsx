@@ -35,6 +35,7 @@ export default function RequestCertificate() {
   // Let's Encrypt and every other modern ACME CA. Falls back to RSA-2048
   // if the user explicitly asks for it.
   const [keyAlgorithm, setKeyAlgorithm] = useState('ecdsa');
+  const [reuseKey, setReuseKey] = useState(false);
   const [customOids, setCustomOids] = useState<OidEntry[]>([]);
   const [showOids, setShowOids] = useState(false);
   const [showSubject, setShowSubject] = useState(false);
@@ -123,6 +124,7 @@ export default function RequestCertificate() {
       auto_renew: effectiveAutoRenew,
       renewal_threshold_days: effectiveAutoRenew && renewalThresholdDays ? parseInt(renewalThresholdDays) : null,
       key_algorithm: keyAlgorithm,
+      reuse_key: reuseKey,
       custom_oids: validOids.length > 0 ? validOids : null,
       country: country.trim() || null,
       state: stateProvince.trim() || null,
@@ -700,6 +702,21 @@ export default function RequestCertificate() {
                   <p className="text-xs text-slate-400 mt-1">Leave empty for system default ({systemRenewalDefault} days)</p>
                 </div>
               )}
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={reuseKey}
+                  onChange={(e) => setReuseKey(e.target.checked)}
+                  className="rounded text-emerald-500 focus:ring-emerald-500"
+                />
+                <span className="text-sm font-medium text-slate-700">
+                  Keep private key on renewal
+                </span>
+              </label>
+              <p className="ml-6 text-xs text-slate-500">
+                Only when the key is pinned elsewhere, e.g. a DANE TLSA record (3 1 1) for a mail server.
+                Otherwise leave it off: a new key per renewal is safer. Revoking the certificate turns this off.
+              </p>
             </div>
 
             {/* Dry Run */}

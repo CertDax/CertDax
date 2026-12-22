@@ -10,6 +10,7 @@ export interface Certificate {
   issued_at: string | null;
   expires_at: string | null;
   auto_renew: boolean;
+  reuse_key?: boolean;
   renewal_threshold_days: number | null;
   custom_oids: string | null;
   country: string | null;

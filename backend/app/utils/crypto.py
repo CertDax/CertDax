@@ -59,6 +59,28 @@ def generate_certificate_key(algorithm: str | None):
     return ec.generate_private_key(ec.SECP256R1())
 
 
+def key_matches_algorithm(key, algorithm: str | None) -> bool:
+    """True when ``key`` is what ``generate_certificate_key(algorithm)`` would make
+    (same type, curve or size). Used to decide whether a stored key may be reused."""
+    want = generate_certificate_key_spec(algorithm)
+    if want[0] == "ec":
+        return isinstance(key, ec.EllipticCurvePrivateKey) and key.curve.name == want[1]
+    return isinstance(key, rsa.RSAPrivateKey) and key.key_size == want[1]
+
+
+def generate_certificate_key_spec(algorithm: str | None) -> tuple[str, object]:
+    """("ec", curve name) or ("rsa", bits) for an algorithm name, mirroring
+    generate_certificate_key (unknown names fall back to ECDSA P-256)."""
+    key = (algorithm or "ecdsa").strip().lower()
+    if key in ("ec-p384", "p384", "ecdsa-p384"):
+        return ("ec", "secp384r1")
+    if key in ("rsa", "rsa-2048"):
+        return ("rsa", 2048)
+    if key == "rsa-4096":
+        return ("rsa", 4096)
+    return ("ec", "secp256r1")
+
+
 def serialize_private_key(key) -> str:
     return key.private_bytes(
         encoding=serialization.Encoding.PEM,
