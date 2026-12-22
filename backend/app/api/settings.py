@@ -11,7 +11,7 @@ from app.models.oidc_settings import OidcSettings
 from app.models.smtp_settings import SmtpSettings
 from app.models.user import User
 from app.schemas.smtp import SmtpSettingsRequest, SmtpSettingsResponse, SmtpTestRequest
-from app.services import audit_service, secret_store
+from app.services import agent_trust, audit_service, secret_store
 
 router = APIRouter()
 
@@ -252,6 +252,8 @@ class AppSettingsRequest(BaseModel):
     api_base_url: str = ""
     require_totp: bool = True
     renewal_threshold_days: int = 30
+    # None = leave unchanged (older clients don't send it); "" = clear.
+    agent_extra_ca_pem: str | None = None
 
 
 class AppSettingsResponse(BaseModel):
@@ -260,6 +262,7 @@ class AppSettingsResponse(BaseModel):
     api_base_url: str
     require_totp: bool
     renewal_threshold_days: int
+    agent_extra_ca_pem: str = ""
 
 
 @router.get("/app/defaults")
@@ -291,6 +294,7 @@ def get_app_settings(
         api_base_url=s.api_base_url or "",
         require_totp=bool(s.require_totp),
         renewal_threshold_days=s.renewal_threshold_days or 30,
+        agent_extra_ca_pem=s.agent_extra_ca_pem or "",
     )
 
 
@@ -309,6 +313,12 @@ def save_app_settings(
     s.default_cas_enabled = req.default_cas_enabled
     s.api_base_url = req.api_base_url.strip().rstrip("/") if req.api_base_url else None
     s.require_totp = req.require_totp
+
+    if req.agent_extra_ca_pem is not None:
+        try:
+            s.agent_extra_ca_pem = agent_trust.normalize_extra_ca_pem(req.agent_extra_ca_pem)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Fallback CA for agents: {exc}")
 
     # Validate renewal_threshold_days (1-365 days)
     if not (1 <= req.renewal_threshold_days <= 365):
@@ -347,6 +357,7 @@ def save_app_settings(
             "timezone": s.timezone,
             "require_totp": bool(s.require_totp),
             "renewal_threshold_days": s.renewal_threshold_days,
+            "agent_extra_ca_count": agent_trust.count_certificates(s.agent_extra_ca_pem),
         },
         request=request,
         db=db,
@@ -357,7 +368,21 @@ def save_app_settings(
         api_base_url=s.api_base_url or "",
         require_totp=bool(s.require_totp),
         renewal_threshold_days=s.renewal_threshold_days or 30,
+        agent_extra_ca_pem=s.agent_extra_ca_pem or "",
     )
+
+
+@router.get("/app/agent-trust")
+def get_agent_trust(
+    refresh: bool = False,
+    admin: User = Depends(require_admin),
+):
+    """Which CA agent hosts need for the dashboard URL, as CertDax detects it."""
+    url = agent_trust.configured_dashboard_url()
+    result = agent_trust.detect(url, force=refresh)
+    s_pem = agent_trust.extra_ca_pem()
+    result["manual_count"] = agent_trust.count_certificates(s_pem)
+    return result
 
 
 @router.get("/timezones")

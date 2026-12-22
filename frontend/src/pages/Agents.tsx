@@ -29,6 +29,7 @@ import type { DeploymentTarget } from '../types';
 import StatusBadge from '../components/StatusBadge';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faLinux, faWindows } from '@fortawesome/free-brands-svg-icons';
+import { withInstallCa } from '../services/installCommand';
 
 interface SelfSignedCA {
   id: number;
@@ -81,6 +82,14 @@ export default function Agents() {
         if (url) setInstallOrigin(url.replace(/\/$/, ''));
       })
       .catch(() => { /* fall back to window.location.origin */ });
+  }, []);
+
+  // CA the install one-liner needs for the dashboard (private CA), if any.
+  const [installCaPem, setInstallCaPem] = useState('');
+  useEffect(() => {
+    api.get('/agents/install-trust')
+      .then(r => setInstallCaPem(r.data?.ca_pem || ''))
+      .catch(() => { /* plain one-liner */ });
   }, []);
 
   // Form state
@@ -179,7 +188,7 @@ export default function Agents() {
   const getCurlCommand = () => {
     if (!showInstallModal) return '';
     const baseUrl = window.location.origin;
-    return `curl -fsSL -H "Authorization: Bearer ${showInstallModal.token}" ${baseUrl}/api/agents/${showInstallModal.id}/install-script | sudo sh`;
+    return withInstallCa(installCaPem, `-H "Authorization: Bearer ${showInstallModal.token}" ${baseUrl}/api/agents/${showInstallModal.id}/install-script`);
   };
 
   const downloadWindowsBinary = async () => {

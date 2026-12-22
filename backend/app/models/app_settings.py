@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -72,6 +72,14 @@ class AppSettings(Base):
     # script's day-based retention).
     backup_retention_keep: Mapped[int] = mapped_column(
         Integer, default=7, nullable=False
+    )
+    # Extra CA certificate(s), PEM, that agents must trust on top of the
+    # internal CertDax chain: for a dashboard or Vault URL whose certificate
+    # comes from a private CA. Added to the enrolment bundle's CA chain
+    # (agent config ``ca_chain_pem``) and to the installer's download bundle.
+    # NULL = none. Public certificates only; see app.services.agent_trust.
+    agent_extra_ca_pem: Mapped[str | None] = mapped_column(
+        Text, nullable=True, default=None
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
