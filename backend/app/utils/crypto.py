@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import ipaddress
 import json
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -187,6 +188,26 @@ def _csr_hash_for_key(private_key) -> hashes.HashAlgorithm:
     return hashes.SHA256()
 
 
+def san_entry(value: str) -> x509.GeneralName:
+    """Subject Alternative Name for one name: an IP address becomes an
+    iPAddress entry, anything else a dNSName.
+
+    TLS clients (browsers, Go, OpenSSL) only match a connection to an IP
+    against iPAddress entries, so an IP stored as a dNSName never validates.
+    """
+    try:
+        return x509.IPAddress(ipaddress.ip_address(value))
+    except ValueError:
+        return x509.DNSName(value)
+
+
+def san_names(san: x509.SubjectAlternativeName) -> list[str]:
+    """DNS names and IP addresses of a SAN extension, as plain strings."""
+    return list(san.get_values_for_type(x509.DNSName)) + [
+        str(ip) for ip in san.get_values_for_type(x509.IPAddress)
+    ]
+
+
 def parse_certificate_dates(pem_data: str) -> tuple:
     cert = x509.load_pem_x509_certificate(pem_data.encode())
     return cert.not_valid_before_utc, cert.not_valid_after_utc
@@ -197,7 +218,7 @@ def parse_certificate_domains(pem_data: str) -> list[str]:
     domains = []
     try:
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
-        domains = san.value.get_values_for_type(x509.DNSName)
+        domains = san_names(san.value)
     except x509.ExtensionNotFound:
         cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         if cn:

@@ -27,7 +27,7 @@ from app.schemas.certificate import (
 from app.services.certificate_service import trigger_certificate_request, trigger_certificate_revoke
 from app.services import secret_store
 from app.config import settings
-from app.utils.crypto import parse_certificate_subject_fields
+from app.utils.crypto import parse_certificate_subject_fields, san_names
 
 router = APIRouter()
 
@@ -714,7 +714,7 @@ def _parse_x509_details(pem_str: str) -> dict:
     extensions = {}
     try:
         san = cert_obj.extensions.get_extension_for_class(x509.SubjectAlternativeName)
-        extensions["subject_alternative_names"] = san.value.get_values_for_type(x509.DNSName)
+        extensions["subject_alternative_names"] = san_names(san.value)
     except x509.ExtensionNotFound:
         pass
 
