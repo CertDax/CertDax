@@ -166,6 +166,7 @@ Optional variables: `CERTDAX_NAME` (default: first label of the FQDN),
 |---------|-------|
 | Install fails with 401 | Token expired or already used: get a new one-liner from the dashboard. For Ansible: API key and its permissions. |
 | Install fails with a TLS or handshake error | The install URL points at the mTLS port. `INSTALL_BOOTSTRAP_URL` on the CertDax side must be the dashboard URL. |
+| `curl: (60) unable to get local issuer certificate` | The dashboard certificate comes from a private CA the host does not trust. CertDax detects that CA itself (Settings → **CA for agents** shows the result) and puts it in the one-liner, the installer and the agent config. If it reports the CA as unknown, paste it there as the fallback CA and copy a fresh one-liner. |
 | Agent installed but offline | Outbound access to the mTLS endpoint (port 10443 / `agentService`); a TLS-terminating proxy in between; the agent log. |
 | Wrap token expired during enrolment | Dashboard → agent → **Re-enroll**, then reinstall. |
 | Windows SmartScreen blocks the `.exe` | Use the PowerShell one-liner, or trust the code-signing CA's root on the host. |

@@ -74,6 +74,31 @@ def install_bootstrap_url(request: Request, db: Session = Depends(get_db)):
     }
 
 
+@router.get("/install-trust")
+def install_trust(user: User = Depends(get_current_user)):
+    """CA the install one-liner needs to trust the dashboard, if any.
+
+    Detected from the certificate the configured dashboard URL serves (see
+    app.services.agent_trust). ``ca_pem`` is empty when the certificate is
+    publicly trusted, or when CertDax could not work out the CA (then the
+    CA pasted under Settings is used, when set). Public certificates only.
+    """
+    from app.services import agent_trust
+
+    url = agent_trust.configured_dashboard_url()
+    result = agent_trust.detect(url)
+    ca_pem = result.get("ca_pem") or ""
+    if not ca_pem and result.get("status") != agent_trust.STATUS_PUBLIC:
+        # Not detected: the CA pasted under Settings, when set
+        ca_pem = agent_trust.extra_ca_pem()
+    return {
+        "url": url,
+        "status": result.get("status"),
+        "ca_name": result.get("ca_name") or "",
+        "ca_pem": ca_pem,
+    }
+
+
 def _request_origin(request: Request) -> str:
     forwarded_proto = request.headers.get("x-forwarded-proto", "https")
     forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
@@ -1088,9 +1113,18 @@ echo "Backend URL:  ${{API_URL}}"
 echo "Vault URL:    {vault_addr}"
 echo ""
 
-# Write CA cert so curl can verify the internal CertDax CA
-CA_CERT_FILE="/tmp/certdax-ca.pem"
-cat > "${{CA_CERT_FILE}}" <<CAPEM
+# CA bundle for the binary download. The bootstrap URL is the regular
+# dashboard, whose certificate usually comes from a public or private CA,
+# not from the internal CertDax CA. --cacert replaces curl's default trust
+# store, so start from the host's own store and add the internal chain
+# (which includes the dashboard's private CA, detected or from Settings).
+CA_CERT_FILE="$(mktemp /tmp/certdax-ca.XXXXXX)"
+for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+         /etc/ssl/ca-bundle.pem /etc/pki/tls/cacert.pem \
+         /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
+  if [ -r "$f" ]; then cat "$f" > "${{CA_CERT_FILE}}"; break; fi
+done
+cat >> "${{CA_CERT_FILE}}" <<CAPEM
 {ca_chain_raw}
 CAPEM
 
@@ -1228,16 +1262,24 @@ def get_install_script(
         else:
             api_url = str(request.base_url).rstrip("/")
 
-    ca_chain_indented = "\n".join(
-        "    " + line for line in bundle.ca_chain_pem.splitlines()
-    )
-
     # Bootstrap URL for the binary download — must NOT be the mTLS
     # pass-through port: the host has no client certificate yet. Prefer
     # INSTALL_BOOTSTRAP_URL, fall back to API_BASE_URL / DB api_base_url,
     # and last to the origin this script was fetched from (which the
     # host evidently can reach without a client certificate).
     bootstrap_url = _resolve_bootstrap_url(request, _db_base_url)
+
+    # A private CA on the dashboard: add it so the download (and anything
+    # else on that host) works. Only for a configured URL, never for one
+    # taken from request headers.
+    from app.services import agent_trust
+    ca_chain = bundle.ca_chain_pem
+    if bootstrap_url == agent_trust.configured_dashboard_url():
+        ca_chain = agent_trust.with_extra_trust(ca_chain, agent_trust.extra_trust_for([bootstrap_url]))
+
+    ca_chain_indented = "\n".join(
+        "    " + line for line in ca_chain.splitlines()
+    )
 
     script = INSTALL_SCRIPT_TEMPLATE.format(
         agent_name=target.name,
@@ -1249,7 +1291,7 @@ def get_install_script(
         role_id=bundle.role_id,
         wrap_token=bundle.wrap_token,
         ca_chain_indented=ca_chain_indented,
-        ca_chain_raw=bundle.ca_chain_pem,
+        ca_chain_raw=ca_chain,
         bootstrap_url=bootstrap_url,
     )
     return PlainTextResponse(content=script, media_type="text/plain")

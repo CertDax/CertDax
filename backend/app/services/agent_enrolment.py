@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from app.config import settings
 from app.models.deployment import DeploymentTarget
 from app.schemas.deployment import AgentEnrolmentBundle
+from app.services import agent_trust
 from app.services.vault import vault
 from app.services.vault_addr import resolve_vault_addr
 
@@ -180,12 +181,18 @@ def enrol_agent(target: DeploymentTarget) -> AgentEnrolmentBundle:
         target.previous_vault_role_name = previous_role
         target.previous_role_replaced_at = datetime.now(timezone.utc)
 
+    vault_addr = _resolve_vault_addr(backend_url)
     return AgentEnrolmentBundle(
-        vault_addr=_resolve_vault_addr(backend_url),
+        vault_addr=vault_addr,
         role_id=role_id,
         wrap_token=wrap_token,
         wrap_ttl_seconds=WRAP_TTL_SECONDS,
-        ca_chain_pem=vault.pki_ca_chain_pem(),
+        # Internal chain plus the CA a host needs for the Vault URL when that
+        # is a private one (detected, or pasted under Settings): the agent
+        # uses this chain for Vault and the mTLS backend.
+        ca_chain_pem=agent_trust.with_extra_trust(
+            vault.pki_ca_chain_pem(), agent_trust.extra_trust_for([vault_addr])
+        ),
         backend_url=backend_url,
         agent_id=target.id,
         common_name=common_name_for(target.id),

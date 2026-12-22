@@ -398,6 +398,9 @@ def _migrate_db():
                 conn.execute(text(
                     "ALTER TABLE app_settings ADD COLUMN backup_retention_keep INTEGER NOT NULL DEFAULT 7"
                 ))
+        if "agent_extra_ca_pem" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN agent_extra_ca_pem TEXT"))
 
     # --- TOTP / 2FA migration ---
     if "users" in existing_tables:

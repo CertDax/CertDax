@@ -102,6 +102,16 @@ export default function Settings() {
   const [defaultCasEnabled, setDefaultCasEnabled] = useState(true);
   const [appTimezone, setAppTimezone] = useState('UTC');
   const [apiBaseUrl, setApiBaseUrl] = useState('');
+  const [agentExtraCaPem, setAgentExtraCaPem] = useState('');
+  const [agentTrust, setAgentTrust] = useState<{ url: string; status: string; ca_name: string; detail: string; manual_count: number } | null>(null);
+  const [agentTrustChecking, setAgentTrustChecking] = useState(false);
+  const loadAgentTrust = (refresh: boolean) => {
+    setAgentTrustChecking(true);
+    api.get('/settings/app/agent-trust', { params: { refresh } })
+      .then(({ data }) => setAgentTrust(data))
+      .catch(() => setAgentTrust(null))
+      .finally(() => setAgentTrustChecking(false));
+  };
   const [requireTotp, setRequireTotp] = useState(true);
   const [renewalThresholdDays, setRenewalThresholdDays] = useState('30');
   const [timezones, setTimezones] = useState<string[]>([]);
@@ -228,6 +238,8 @@ export default function Settings() {
           setDefaultCasEnabled(data.default_cas_enabled);
           setAppTimezone(data.timezone || 'UTC');
           setApiBaseUrl(data.api_base_url || '');
+          setAgentExtraCaPem(data.agent_extra_ca_pem || '');
+          loadAgentTrust(false);
           setRequireTotp(data.require_totp ?? true);
           setRenewalThresholdDays(String(data.renewal_threshold_days ?? 30));
         }
@@ -574,10 +586,17 @@ export default function Settings() {
     setSuccess('');
     setAppSettingsSaving(true);
     try {
-      await api.put('/settings/app', { default_cas_enabled: defaultCasEnabled, timezone: appTimezone, api_base_url: apiBaseUrl, require_totp: requireTotp, renewal_threshold_days: Math.max(1, Math.min(365, parseInt(renewalThresholdDays) || 30)) });
+      const { data } = await api.put('/settings/app', { default_cas_enabled: defaultCasEnabled, timezone: appTimezone, api_base_url: apiBaseUrl, require_totp: requireTotp, renewal_threshold_days: Math.max(1, Math.min(365, parseInt(renewalThresholdDays) || 30)), agent_extra_ca_pem: agentExtraCaPem });
+      setAgentExtraCaPem(data?.agent_extra_ca_pem || '');
+      loadAgentTrust(true);
       setSuccess('Application settings saved');
-    } catch {
-      setError('Error saving application settings');
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && 'response' in err) {
+        const axiosErr = err as { response?: { data?: { detail?: string } } };
+        setError(axiosErr.response?.data?.detail || 'Error saving application settings');
+      } else {
+        setError('Error saving application settings');
+      }
     } finally {
       setAppSettingsSaving(false);
     }
@@ -1285,6 +1304,61 @@ export default function Settings() {
                 value={apiBaseUrl}
                 onChange={(e) => setApiBaseUrl(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-300"
+              />
+            </div>
+
+            <div className="p-4 bg-slate-50 rounded-lg">
+              <div className="mb-2">
+                <span className="text-sm font-medium text-slate-700">CA for agents</span>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  CertDax checks the certificate the API Base URL serves. A publicly trusted one needs nothing extra.
+                  For a private CA, the install one-liner, the installer and the agent get that CA automatically,
+                  if the server sends it along or CertDax holds it (an imported CA, for instance).
+                </p>
+              </div>
+              <div className="flex items-start justify-between gap-3 mb-3">
+                <div className="text-xs">
+                  {agentTrust === null ? (
+                    <span className="text-slate-400">{agentTrustChecking ? 'Checking…' : 'Status unknown'}</span>
+                  ) : agentTrust.status === 'public' ? (
+                    <span className="text-emerald-600">Publicly trusted: nothing extra needed. {agentTrust.detail}</span>
+                  ) : agentTrust.status === 'private' ? (
+                    <span className="text-emerald-600">Private CA detected: {agentTrust.ca_name}. {agentTrust.detail}</span>
+                  ) : agentTrust.status === 'unknown' ? (
+                    <span className="text-amber-600">
+                      {agentTrust.detail}. {agentTrust.manual_count > 0 ? 'The CA below is used instead.' : 'Paste that CA below.'}
+                    </span>
+                  ) : agentTrust.status === 'unreachable' ? (
+                    <span className="text-amber-600">
+                      {agentTrust.detail}. {agentTrust.manual_count > 0 ? 'The CA below is used instead.' : 'Paste the CA below if it is a private one.'}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">{agentTrust.detail || 'No https API Base URL configured'}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadAgentTrust(true)}
+                  disabled={agentTrustChecking}
+                  className="shrink-0 px-3 py-1 text-xs border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {agentTrustChecking ? 'Checking…' : 'Check again'}
+                </button>
+              </div>
+              <div className="mb-2">
+                <span className="text-xs font-medium text-slate-600">Fallback CA (optional)</span>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  PEM certificate(s), only needed when CertDax cannot find the CA itself. Always added to new agent installs when set.
+                  Certificates only, never a private key.
+                </p>
+              </div>
+              <textarea
+                rows={5}
+                spellCheck={false}
+                placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
+                value={agentExtraCaPem}
+                onChange={(e) => setAgentExtraCaPem(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-300"
               />
             </div>
 

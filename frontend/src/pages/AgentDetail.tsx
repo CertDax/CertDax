@@ -32,6 +32,7 @@ import type { AgentDetail, Certificate, SelfSignedCertificate } from '../types';
 import StatusBadge from '../components/StatusBadge';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faLinux, faWindows } from '@fortawesome/free-brands-svg-icons';
+import { withInstallCa } from '../services/installCommand';
 
 export default function AgentDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -68,6 +69,14 @@ export default function AgentDetailPage() {
         if (url) setInstallOrigin(url.replace(/\/$/, ''));
       })
       .catch(() => { /* fall back to window.location.origin */ });
+  }, []);
+
+  // CA the install one-liner needs for the dashboard (private CA), if any.
+  const [installCaPem, setInstallCaPem] = useState('');
+  useEffect(() => {
+    api.get('/agents/install-trust')
+      .then(r => setInstallCaPem(r.data?.ca_pem || ''))
+      .catch(() => { /* plain one-liner */ });
   }, []);
 
   // Edit settings
@@ -457,7 +466,7 @@ export default function AgentDetailPage() {
 
   const getCurlCommand = () => {
     const baseUrl = window.location.origin;
-    return `curl -fsSL -H "Authorization: Bearer ${newToken}" ${baseUrl}/api/agents/${id}/install-script | sudo sh`;
+    return withInstallCa(installCaPem, `-H "Authorization: Bearer ${newToken}" ${baseUrl}/api/agents/${id}/install-script`);
   };
 
   // Which certs are not yet assigned
