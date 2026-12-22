@@ -116,6 +116,22 @@ def get_acme_certificate(
 # --- Certificate request endpoint (operator creates certs via YAML) ---
 
 
+_KEY_SIZES = {"rsa": (2048, 3072, 4096), "ec": (256, 384)}
+_DEFAULT_KEY_SIZE = {"rsa": 4096, "ec": 256}
+
+
+def _key_params(key_type: str | None, key_size: int | None) -> tuple[str, int]:
+    """Validate the requested key; fill in the default size per type."""
+    kt = (key_type or "rsa").strip().lower()
+    if kt not in _KEY_SIZES:
+        raise HTTPException(status_code=400, detail="key_type must be 'rsa' or 'ec'")
+    size = key_size or _DEFAULT_KEY_SIZE[kt]
+    if size not in _KEY_SIZES[kt]:
+        allowed = ", ".join(str(s) for s in _KEY_SIZES[kt])
+        raise HTTPException(status_code=400, detail=f"key_size for {kt} must be one of {allowed}")
+    return kt, size
+
+
 class K8sCertificateRequestBody(BaseModel):
     common_name: str
     san_domains: str | None = None
@@ -126,6 +142,9 @@ class K8sCertificateRequestBody(BaseModel):
     is_ca: bool = False
     auto_renew: bool = True
     validity_days: int = 365
+    # Private key for self-signed certs: rsa (2048/3072/4096) or ec (256/384).
+    key_type: str = "rsa"
+    key_size: int | None = None
     country: str | None = None
     state: str | None = None
     locality: str | None = None
@@ -240,9 +259,12 @@ def request_certificate_from_operator(
         if body.san_domains:
             san_list = [d.strip() for d in body.san_domains.split(",") if d.strip()]
 
+        key_type, key_size = _key_params(body.key_type, body.key_size)
         req = SelfSignedRequest(
             common_name=body.common_name,
             san_domains=san_list,
+            key_type=key_type,
+            key_size=key_size,
             validity_days=body.validity_days,
             auto_renew=body.auto_renew,
             ca_id=body.ca_id,
@@ -276,8 +298,8 @@ def request_certificate_from_operator(
         new_cert = SelfSignedCertificate(
             common_name=body.common_name,
             san_domains=san_json,
-            key_type="rsa",
-            key_size=4096,
+            key_type=key_type,
+            key_size=key_size,
             validity_days=body.validity_days,
             is_ca=body.is_ca,
             signed_by_ca_id=body.ca_id,

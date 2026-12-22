@@ -107,6 +107,8 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 			IsCA:               certCR.Spec.Request.IsCA,
 			AutoRenew:          certCR.Spec.Request.AutoRenew,
 			ValidityDays:       certCR.Spec.Request.ValidityDays,
+			KeyType:            certCR.Spec.Request.KeyType,
+			KeySize:            certCR.Spec.Request.KeySize,
 			Country:            certCR.Spec.Request.Country,
 			State:              certCR.Spec.Request.State,
 			Locality:           certCR.Spec.Request.Locality,

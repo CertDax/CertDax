@@ -343,6 +343,8 @@ type CertificateRequestPayload struct {
 	IsCA               bool   `json:"is_ca"`
 	AutoRenew          bool   `json:"auto_renew"`
 	ValidityDays       int    `json:"validity_days,omitempty"`
+	KeyType            string `json:"key_type,omitempty"`
+	KeySize            int    `json:"key_size,omitempty"`
 	Country            string `json:"country,omitempty"`
 	State              string `json:"state,omitempty"`
 	Locality           string `json:"locality,omitempty"`

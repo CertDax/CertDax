@@ -73,6 +73,14 @@ spec:
                       type: integer
                       description: "Number of days the self-signed certificate is valid."
                       default: 365
+                    keyType:
+                      type: string
+                      enum: ["rsa", "ec"]
+                      description: "Private key algorithm for self-signed certificates. Empty = rsa."
+                    keySize:
+                      type: integer
+                      enum: [256, 384, 2048, 3072, 4096]
+                      description: "Key size: 2048/3072/4096 for rsa, 256/384 for ec. Empty = 4096 (rsa) or 256 (ec)."
                     country:
                       type: string
                       description: "ISO 3166-1 alpha-2 country code (e.g. NL)."
