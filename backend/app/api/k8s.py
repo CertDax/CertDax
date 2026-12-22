@@ -5,6 +5,7 @@ material (PEM + private key) so it can create TLS secrets in the cluster.
 Authentication is via the standard API key / JWT mechanism.
 """
 
+import datetime as _dt
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -118,6 +119,50 @@ def get_acme_certificate(
 
 _KEY_SIZES = {"rsa": (2048, 3072, 4096), "ec": (256, 384)}
 _DEFAULT_KEY_SIZE = {"rsa": 4096, "ec": 256}
+
+
+def _san_set(common_name: str, sans) -> set[str]:
+    """SANs of a request or record, without the common name, case-insensitive."""
+    cn = (common_name or "").strip().lower()
+    return {s.strip().lower() for s in (sans or []) if s and s.strip() and s.strip().lower() != cn}
+
+
+def _utc(dt):
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=_dt.timezone.utc)
+
+
+def _still_fresh(record, now=None) -> bool:
+    """At least half of the certificate's lifetime is left.
+
+    Reusing an older one would hand back a certificate that is about to
+    expire, e.g. when someone asks for a new one because it nearly has.
+    """
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    issued, expires = _utc(record.issued_at), _utc(record.expires_at)
+    if expires is None or expires <= now:
+        return False
+    if issued is None:
+        return True
+    return expires - now >= (expires - issued) / 2
+
+
+def _same_selfsigned_request(record, common_name: str, san_list, key_type: str, key_size: int,
+                             validity_days: int, now=None) -> bool:
+    """True if an existing self-signed record was issued for this exact request
+    and is still fresh enough to hand out again."""
+    try:
+        stored = json.loads(record.san_domains) if record.san_domains else []
+    except (TypeError, ValueError):
+        return False
+    return (
+        _san_set(common_name, stored) == _san_set(common_name, san_list)
+        and (record.key_type or "rsa") == key_type
+        and int(record.key_size or 0) == int(key_size)
+        and int(record.validity_days or 0) == int(validity_days)
+        and _still_fresh(record, now)
+    )
 
 
 def _key_params(key_type: str | None, key_size: int | None) -> tuple[str, int]:
@@ -244,22 +289,28 @@ def request_certificate_from_operator(
         from app.schemas.selfsigned import SelfSignedRequest
         from datetime import datetime, timezone, timedelta
 
-        # Duplicate prevention: check if a self-signed cert with the same
-        # common_name, is_ca, and ca_id already exists in the same group.
-        existing = db.query(SelfSignedCertificate).filter(
-            SelfSignedCertificate.common_name == body.common_name,
-            SelfSignedCertificate.is_ca == body.is_ca,
-            SelfSignedCertificate.signed_by_ca_id == body.ca_id,
-            SelfSignedCertificate.group_id.in_(visible_group_ids(db, user, "self_signed")),
-        ).first()
-        if existing:
-            return {"id": existing.id, "type": "selfsigned", "status": "issued"}
-
         san_list = None
         if body.san_domains:
             san_list = [d.strip() for d in body.san_domains.split(",") if d.strip()]
 
         key_type, key_size = _key_params(body.key_type, body.key_size)
+
+        # Duplicate prevention: reuse a certificate only if it is the same
+        # request (common name, CA, SANs and key). A changed SAN (e.g. a new
+        # IP address) or key gets a new certificate instead of the old one.
+        candidates = db.query(SelfSignedCertificate).filter(
+            SelfSignedCertificate.common_name == body.common_name,
+            SelfSignedCertificate.is_ca == body.is_ca,
+            SelfSignedCertificate.signed_by_ca_id == body.ca_id,
+            SelfSignedCertificate.group_id.in_(visible_group_ids(db, user, "self_signed")),
+        ).all()
+        existing = next(
+            (c for c in candidates
+             if _same_selfsigned_request(c, body.common_name, san_list, key_type, key_size, body.validity_days)),
+            None,
+        )
+        if existing:
+            return {"id": existing.id, "type": "selfsigned", "status": "issued"}
         req = SelfSignedRequest(
             common_name=body.common_name,
             san_domains=san_list,
