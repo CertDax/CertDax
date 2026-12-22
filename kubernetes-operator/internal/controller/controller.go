@@ -188,6 +188,17 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 			logger.Info("Certificate not yet issued, will retry in 60s", "name", certCR.Name, "certificateId", certID)
 			return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
 		}
+		var failed *certdaxclient.RequestFailedError
+		if stderrors.As(err, &failed) {
+			// CertDax retries failed ACME requests itself; keep polling so the
+			// Secret appears as soon as a retry (or a manual Renew) succeeds.
+			msg := "CertDax could not issue the certificate: " + failed.Message
+			if certCR.Status.Message != msg {
+				r.updateStatusWithReason(ctx, &certCR, false, msg, "", "", "Failed")
+			}
+			logger.Info("Certificate request failed in CertDax, will retry in 5m", "name", certCR.Name, "certificateId", certID, "reason", failed.Message)
+			return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
+		}
 		if stderrors.Is(err, certdaxclient.ErrNotFound) {
 			r.updateStatus(ctx, &certCR, false, "Certificate not found in CertDax (deleted?)", "", "")
 			logger.Info("Certificate not found (404), stopping reconcile", "name", certCR.Name, "certificateId", certID)
@@ -217,6 +228,11 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	err = r.Get(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}, existingSecret)
 	secretExists := err == nil
 
+	// tls.crt: for ACME the leaf plus the intermediates (full chain), as web
+	// and mail servers serve tls.crt as-is and clients need the intermediate.
+	// Private-CA certificates keep the leaf only (the root is in ca.crt).
+	tlsCrt := TLSCertificatePEM(certCR.Spec.Type, certResp)
+
 	// Prepare secret data.
 	//
 	// CA certificates are distributed as trust anchors only — the backend
@@ -233,7 +249,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	} else {
 		secret.Type = corev1.SecretTypeTLS
 		secret.Data = map[string][]byte{
-			corev1.TLSCertKey:       []byte(certResp.CertificatePEM),
+			corev1.TLSCertKey:       []byte(tlsCrt),
 			corev1.TLSPrivateKeyKey: []byte(certResp.PrivateKeyPEM),
 		}
 
@@ -278,7 +294,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 			unchanged = existingSecret.Type == corev1.SecretTypeOpaque &&
 				string(existingSecret.Data["ca.crt"]) == certResp.CertificatePEM
 		} else {
-			unchanged = string(existingSecret.Data[corev1.TLSCertKey]) == certResp.CertificatePEM &&
+			unchanged = string(existingSecret.Data[corev1.TLSCertKey]) == tlsCrt &&
 				string(existingSecret.Data[corev1.TLSPrivateKeyKey]) == certResp.PrivateKeyPEM
 		}
 		if unchanged {
@@ -337,10 +353,47 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		)
 	}
 
-	// Update status
-	r.updateStatus(ctx, &certCR, true, "Certificate synced successfully", certResp.CommonName, certResp.ExpiresAt)
+	// Update status. A renewal that is running or failed in CertDax still
+	// serves the last issued certificate; say so, and look again sooner so
+	// the renewed certificate lands without waiting a full sync interval.
+	message, requeue := syncedMessage(certResp, syncInterval)
+	r.updateStatus(ctx, &certCR, true, message, certResp.CommonName, certResp.ExpiresAt)
 
-	return ctrl.Result{RequeueAfter: syncInterval}, nil
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// TLSCertificatePEM is the tls.crt content for a certificate: the full chain
+// (leaf + intermediates) for ACME, the leaf only for private-CA certificates.
+func TLSCertificatePEM(certType string, resp *certdaxclient.CertificateResponse) string {
+	leaf := resp.CertificatePEM
+	chain := strings.TrimSpace(resp.ChainPEM)
+	if certType != "acme" || chain == "" {
+		return leaf
+	}
+	if !strings.HasSuffix(leaf, "\n") {
+		leaf += "\n"
+	}
+	return leaf + chain + "\n"
+}
+
+// syncedMessage is the status message after a successful sync and when to
+// look again: soon while CertDax is renewing or after a failed renewal.
+func syncedMessage(resp *certdaxclient.CertificateResponse, syncInterval time.Duration) (string, time.Duration) {
+	soon := 5 * time.Minute
+	if syncInterval < soon {
+		soon = syncInterval
+	}
+	switch resp.Status {
+	case "error":
+		msg := "Certificate synced (last issued version); renewal failed in CertDax"
+		if resp.ErrorMessage != "" {
+			msg += ": " + resp.ErrorMessage
+		}
+		return msg, soon
+	case "pending", "renewing", "processing", "awaiting_dns_ownership":
+		return "Certificate synced (last issued version); renewal in progress in CertDax", soon
+	}
+	return "Certificate synced successfully", syncInterval
 }
 
 // namespaceTerminating reports whether err is the API server refusing new

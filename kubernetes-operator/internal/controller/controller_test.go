@@ -40,15 +40,23 @@ func terminatingErr() error {
 
 func fakeCertDax(t *testing.T) *certdaxclient.Client {
 	t.Helper()
+	return fakeCertDaxWith(t, func(w http.ResponseWriter) {
+		_ = json.NewEncoder(w).Encode(certdaxclient.CertificateResponse{
+			ID: 7, CommonName: "web.test", CertificatePEM: "CERT", PrivateKeyPEM: "KEY",
+			ExpiresAt: "2027-12-22T00:00:00Z",
+		})
+	})
+}
+
+// fakeCertDaxWith serves the certificate fetch with the given handler.
+func fakeCertDaxWith(t *testing.T, fetch func(w http.ResponseWriter)) *certdaxclient.Client {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/k8s/certificate/") {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(certdaxclient.CertificateResponse{
-			ID: 7, CommonName: "web.test", CertificatePEM: "CERT", PrivateKeyPEM: "KEY",
-			ExpiresAt: "2027-12-22T00:00:00Z",
-		})
+		fetch(w)
 	}))
 	t.Cleanup(srv.Close)
 	return certdaxclient.NewClient(srv.URL, "test-key")
@@ -158,5 +166,96 @@ func TestReconcileSkipsObjectBeingDeleted(t *testing.T) {
 	}
 	if readCert(t, c).Status.Message != "" {
 		t.Fatal("status must not be touched while the object is being deleted")
+	}
+}
+
+func acmeCert() *certdaxv1alpha1.CertDaxCertificate {
+	c := testCert()
+	c.Spec.Type = "acme"
+	return c
+}
+
+func TestTLSCertificatePEM(t *testing.T) {
+	resp := &certdaxclient.CertificateResponse{CertificatePEM: "LEAF", ChainPEM: "INTER\n"}
+	if got := TLSCertificatePEM("acme", resp); got != "LEAF\nINTER\n" {
+		t.Fatalf("acme: expected leaf + chain, got %q", got)
+	}
+	if got := TLSCertificatePEM("selfsigned", resp); got != "LEAF" {
+		t.Fatalf("selfsigned: expected the leaf only, got %q", got)
+	}
+	if got := TLSCertificatePEM("acme", &certdaxclient.CertificateResponse{CertificatePEM: "LEAF\n"}); got != "LEAF\n" {
+		t.Fatalf("acme without chain: expected the leaf, got %q", got)
+	}
+}
+
+func TestReconcileACMEWritesFullChain(t *testing.T) {
+	r, c := newReconciler(t, nil, acmeCert())
+	r.CertDaxAPI = fakeCertDaxWith(t, func(w http.ResponseWriter) {
+		_ = json.NewEncoder(w).Encode(certdaxclient.CertificateResponse{
+			ID: 7, CommonName: "web.test", CertificatePEM: "LEAF\n", ChainPEM: "INTER\n", PrivateKeyPEM: "KEY",
+			Status: "valid",
+		})
+	})
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	sec := &corev1.Secret{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "web-tls", Namespace: "test"}, sec); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(sec.Data[corev1.TLSCertKey]); got != "LEAF\nINTER\n" {
+		t.Fatalf("tls.crt should hold the full chain, got %q", got)
+	}
+	if _, ok := sec.Data["ca.crt"]; ok {
+		t.Fatal("ca.crt only with includeCA")
+	}
+	// A second sync with the same material must not rewrite the Secret.
+	rv := sec.ResourceVersion
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), types.NamespacedName{Name: "web-tls", Namespace: "test"}, sec)
+	if sec.ResourceVersion != rv {
+		t.Fatal("unchanged certificate rewrote the Secret")
+	}
+}
+
+func TestReconcileRequestFailedShowsReason(t *testing.T) {
+	r, c := newReconciler(t, nil, acmeCert())
+	r.CertDaxAPI = fakeCertDaxWith(t, func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"detail":"RFC 2136 UPDATE failed: REFUSED"}`))
+	})
+	res, err := r.Reconcile(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequeueAfter != 5*time.Minute {
+		t.Fatalf("expected a 5m retry, got %+v", res)
+	}
+	got := readCert(t, c)
+	if got.Status.Ready || !strings.Contains(got.Status.Message, "RFC 2136 UPDATE failed: REFUSED") {
+		t.Fatalf("status should show CertDax's reason, got ready=%v %q", got.Status.Ready, got.Status.Message)
+	}
+}
+
+func TestReconcileFailedRenewalKeepsCertificate(t *testing.T) {
+	r, c := newReconciler(t, nil, acmeCert())
+	r.CertDaxAPI = fakeCertDaxWith(t, func(w http.ResponseWriter) {
+		_ = json.NewEncoder(w).Encode(certdaxclient.CertificateResponse{
+			ID: 7, CommonName: "web.test", CertificatePEM: "LEAF\n", PrivateKeyPEM: "KEY",
+			Status: "error", ErrorMessage: "timeout",
+		})
+	})
+	res, err := r.Reconcile(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequeueAfter != 5*time.Minute {
+		t.Fatalf("expected a sooner look, got %+v", res)
+	}
+	got := readCert(t, c)
+	if !got.Status.Ready || !strings.Contains(got.Status.Message, "renewal failed in CertDax: timeout") {
+		t.Fatalf("expected ready with a renewal warning, got ready=%v %q", got.Status.Ready, got.Status.Message)
 	}
 }

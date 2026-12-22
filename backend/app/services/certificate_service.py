@@ -4,6 +4,7 @@ import logging
 import random
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -50,6 +51,30 @@ def reusable_private_key(cert: Certificate):
         logger.info("Certificate %s: key algorithm changed to %s, issuing with a new key", cert.id, cert.key_algorithm)
         return None
     return key
+
+
+def _claim_group_account(db: Session, ca_id: int, group_id: int) -> CaGroupAccount:
+    """The ACME account row of a group for a global CA, created when missing.
+
+    Two first requests for the same CA and group (e.g. several
+    CertDaxCertificates applied at once) both find no row; the unique
+    constraint lets one insert win, and the other uses that row (and its key)
+    instead of failing.
+    """
+    try:
+        with db.begin_nested():
+            acct = CaGroupAccount(ca_id=ca_id, group_id=group_id)
+            db.add(acct)
+            db.flush()
+        return acct
+    except IntegrityError:
+        logger.info("ACME account for CA %s / group %s was created concurrently; using it", ca_id, group_id)
+        return (
+            db.query(CaGroupAccount)
+            .filter(CaGroupAccount.ca_id == ca_id, CaGroupAccount.group_id == group_id)
+            .populate_existing()
+            .one()
+        )
 
 
 async def process_certificate_request(cert_id: int):
@@ -114,6 +139,14 @@ async def process_certificate_request(cert_id: int):
             acct_url = ca.account_url
             acct_email = ca.contact_email
 
+        if not acct_key_pem and ca.group_id is None and not override:
+            override = _claim_group_account(db, ca.id, cert.group_id)
+            if override.account_key_pem:
+                # A concurrent first request created the account: share it.
+                acct_key_pem = secret_store.read_acme_group_account_key(override.id)
+                acct_url = override.account_url
+                acct_email = override.contact_email
+
         if acct_key_pem:
             account_key = load_private_key(acct_key_pem)
         else:
@@ -121,9 +154,7 @@ async def process_certificate_request(cert_id: int):
             # Save the new key
             if ca.group_id is None:
                 if not override:
-                    override = CaGroupAccount(ca_id=ca.id, group_id=cert.group_id)
-                    db.add(override)
-                    db.flush()  # need id for Vault path
+                    override = _claim_group_account(db, ca.id, cert.group_id)
                 override.account_key_pem = secret_store.store_acme_group_account_key(
                     override.id, serialize_private_key(account_key)
                 )
@@ -213,8 +244,7 @@ async def process_certificate_request(cert_id: int):
                 )
                 if ca.group_id is None:
                     if not override:
-                        override = CaGroupAccount(ca_id=ca.id, group_id=cert.group_id)
-                        db.add(override)
+                        override = _claim_group_account(db, ca.id, cert.group_id)
                     override.account_url = account_url
                 else:
                     ca.account_url = account_url

@@ -571,6 +571,85 @@ def _do_check_operator_versions():
         db.close()
 
 
+def recover_acme_certificates():
+    if not try_acquire_lock("scheduler:recover_acme_certificates", ttl_seconds=300):
+        return
+    try:
+        _do_recover_acme_certificates()
+    except Exception:
+        logger.exception("recover_acme_certificates failed")
+    finally:
+        release_lock("scheduler:recover_acme_certificates")
+
+
+def _do_recover_acme_certificates(now: datetime | None = None, _trigger=None) -> dict:
+    """Unstick ACME certificates.
+
+    - "processing" for longer than ACME_STALE_PROCESSING_MINUTES: the issuance
+      was interrupted (e.g. backend restart; it runs in a thread). Marked as
+      error so it can be renewed again, and retried right away when auto-renew
+      is on.
+    - "pending"/"renewing" that never started (restart between queueing and
+      the worker thread) are started again.
+    - "error" with auto-renew: retried every ACME_ERROR_RETRY_HOURS, so a
+      temporary DNS/CA failure does not leave the certificate to expire.
+    Returns the ids per action (for tests and logging).
+    """
+    if _trigger is None:
+        from app.services.certificate_service import trigger_certificate_request as _trigger
+    now = now or datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=settings.ACME_STALE_PROCESSING_MINUTES)
+    retry_cutoff = now - timedelta(hours=settings.ACME_ERROR_RETRY_HOURS)
+    done = {"interrupted": [], "restarted": [], "retried": []}
+    db = SessionLocal()
+    try:
+        for cert in (
+            db.query(Certificate)
+            .filter(Certificate.status.in_(["processing", "pending", "renewing"]))
+            .all()
+        ):
+            changed = _ensure_utc(cert.updated_at) or _ensure_utc(cert.created_at)
+            if changed is None or changed > stale_cutoff:
+                continue
+            if cert.status == "processing":
+                cert.status = "error"
+                cert.error_message = (
+                    "Issuance was interrupted (CertDax restarted while requesting); "
+                    "it will be requested again"
+                    if cert.auto_renew else
+                    "Issuance was interrupted (CertDax restarted while requesting); press Renew to try again"
+                )
+                # Retry at once rather than after the error back-off.
+                cert.last_renewal_attempt = None
+                db.commit()
+                done["interrupted"].append(cert.id)
+                logger.warning("Certificate %s (%s): issuance interrupted, released", cert.id, cert.common_name)
+            else:
+                # Touch it so a slow start is not restarted twice in a row.
+                cert.updated_at = now
+                db.commit()
+                done["restarted"].append(cert.id)
+                logger.warning("Certificate %s (%s): %s but never started, starting again", cert.id, cert.common_name, cert.status)
+                _trigger(cert.id)
+
+        for cert in (
+            db.query(Certificate)
+            .filter(Certificate.status == "error", Certificate.auto_renew.is_(True))
+            .all()
+        ):
+            last = _ensure_utc(cert.last_renewal_attempt)
+            if last is not None and last > retry_cutoff:
+                continue
+            cert.status = "renewing"
+            db.commit()
+            done["retried"].append(cert.id)
+            logger.info("Certificate %s (%s): retrying failed ACME request", cert.id, cert.common_name)
+            _trigger(cert.id)
+    finally:
+        db.close()
+    return done
+
+
 def cleanup_stuck_uninstalls():
     """Remove agent records that are stuck on pending_uninstall.
 
@@ -812,6 +891,13 @@ def start_scheduler():
         "interval",
         hours=24,
         id="check_operator_versions",
+    )
+    _scheduler.add_job(
+        recover_acme_certificates,
+        "interval",
+        minutes=15,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+        id="recover_acme_certificates",
     )
     _scheduler.add_job(
         cleanup_stuck_uninstalls,

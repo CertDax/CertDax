@@ -24,6 +24,11 @@ type CertificateResponse struct {
 	IsCA           bool   `json:"is_ca,omitempty"`
 	IssuedAt       string `json:"issued_at,omitempty"`
 	ExpiresAt      string `json:"expires_at,omitempty"`
+	// ACME only (CertDax 7.11.1+): the certificate's state in CertDax and,
+	// on "error", why the last attempt failed. A renewal that is running or
+	// failed still returns the last issued certificate, with this status.
+	Status       string `json:"status,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
 }
 
 // Client communicates with the CertDax backend.
@@ -155,6 +160,16 @@ var ErrNotYetIssued = fmt.Errorf("certificate is not yet issued")
 // ErrNotFound is returned when the certificate does not exist (404).
 var ErrNotFound = fmt.Errorf("certificate not found")
 
+// RequestFailedError is returned when CertDax could not issue the certificate
+// and has no earlier issued version to serve (409). Message is CertDax's reason.
+type RequestFailedError struct {
+	Message string
+}
+
+func (e *RequestFailedError) Error() string {
+	return "certificate request failed in CertDax: " + e.Message
+}
+
 // FetchCertificate retrieves certificate material from CertDax.
 // certType must be "selfsigned" or "acme".
 func (c *Client) FetchCertificate(certType string, certID int) (*CertificateResponse, error) {
@@ -186,6 +201,16 @@ func (c *Client) FetchCertificate(certType string, certID int) (*CertificateResp
 		}
 		if resp.StatusCode == http.StatusNotFound {
 			return nil, ErrNotFound
+		}
+		if resp.StatusCode == http.StatusConflict {
+			var detail struct {
+				Detail string `json:"detail"`
+			}
+			msg := strings.TrimSpace(string(body))
+			if json.Unmarshal(body, &detail) == nil && detail.Detail != "" {
+				msg = detail.Detail
+			}
+			return nil, &RequestFailedError{Message: msg}
 		}
 		return nil, fmt.Errorf("API returned %d: %s", resp.StatusCode, string(body))
 	}
