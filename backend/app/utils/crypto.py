@@ -201,6 +201,21 @@ def san_entry(value: str) -> x509.GeneralName:
         return x509.DNSName(value)
 
 
+def authority_key_identifier(ca_cert: x509.Certificate) -> x509.AuthorityKeyIdentifier:
+    """Authority Key Identifier for a certificate signed by ca_cert.
+
+    It must equal the CA's own Subject Key Identifier: OpenSSL looks the
+    issuer up by that value. CAs made elsewhere (e.g. cert-manager with a
+    recent Go, which uses truncated SHA-256) compute their SKI differently
+    than cryptography's SHA-1 default, so take it from the CA when present.
+    """
+    try:
+        ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+        return x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ski)
+    except x509.ExtensionNotFound:
+        return x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key())  # type: ignore[arg-type]
+
+
 def san_names(san: x509.SubjectAlternativeName) -> list[str]:
     """DNS names and IP addresses of a SAN extension, as plain strings."""
     return list(san.get_values_for_type(x509.DNSName)) + [

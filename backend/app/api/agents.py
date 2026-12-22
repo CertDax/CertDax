@@ -31,7 +31,7 @@ from app.schemas.deployment import (
 )
 from app.services import agent_enrolment
 from app.services import install_tokens
-from app.utils.crypto import hash_token
+from app.utils.crypto import authority_key_identifier, hash_token
 
 router = APIRouter()
 
@@ -1356,7 +1356,7 @@ def _generate_codesign_cert(ca_cert_pem: str, ca_key_pem: str, agent_name: str) 
         )
         # AuthorityKeyIdentifier links this cert back to the CA — required for chain building
         .add_extension(
-            cx509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()),  # type: ignore[arg-type]
+            authority_key_identifier(ca_cert),
             critical=False,
         )
         .sign(ca_key, hashes.SHA256())  # type: ignore[arg-type]

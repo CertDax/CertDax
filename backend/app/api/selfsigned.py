@@ -8,7 +8,7 @@ from typing import cast
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.hazmat.primitives.asymmetric.types import CertificateIssuerPrivateKeyTypes, CertificateIssuerPublicKeyTypes
+from cryptography.hazmat.primitives.asymmetric.types import CertificateIssuerPrivateKeyTypes
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -33,7 +33,7 @@ from app.schemas.selfsigned import (
 )
 from app.services import audit_service, secret_store
 from app.services.ca_import import CaImportError, fingerprint_of, parse_ca_import
-from app.utils.crypto import san_entry
+from app.utils.crypto import authority_key_identifier, san_entry
 
 router = APIRouter()
 
@@ -349,7 +349,7 @@ def _generate_ca_signed(req: SelfSignedRequest, ca_cert_pem: str, ca_key_pem: st
 
     # Authority Key Identifier (from CA's public key)
     builder = builder.add_extension(
-        x509.AuthorityKeyIdentifier.from_issuer_public_key(cast(CertificateIssuerPublicKeyTypes, ca_cert.public_key())),
+        authority_key_identifier(ca_cert),
         critical=False,
     )
 
