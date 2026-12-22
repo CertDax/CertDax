@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.6 — 2026-12-22
+
+### 🐛 Fixes
+- fix(agents): trust the dashboard's CA when installing agents (0fd70dd)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.6 (4ad72bf)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.5...v7.10.6)
+
+---
+
+
 ## v7.10.5 — 2026-12-22
 
 ### 🐛 Fixes
