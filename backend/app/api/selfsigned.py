@@ -33,6 +33,7 @@ from app.schemas.selfsigned import (
 )
 from app.services import audit_service, secret_store
 from app.services.ca_import import CaImportError, fingerprint_of, parse_ca_import
+from app.utils.crypto import san_entry
 
 router = APIRouter()
 
@@ -102,7 +103,7 @@ def _generate_self_signed(req: SelfSignedRequest) -> tuple[str, str]:
             if d and d not in all_domains:
                 all_domains.append(d)
 
-    san_list = [x509.DNSName(d) for d in all_domains]
+    san_list = [san_entry(d) for d in all_domains]
     builder = builder.add_extension(
         x509.SubjectAlternativeName(san_list), critical=False
     )
@@ -268,7 +269,7 @@ def _generate_ca_signed(req: SelfSignedRequest, ca_cert_pem: str, ca_key_pem: st
             if d and d not in all_domains:
                 all_domains.append(d)
 
-    san_list = [x509.DNSName(d) for d in all_domains]
+    san_list = [san_entry(d) for d in all_domains]
     builder = builder.add_extension(
         x509.SubjectAlternativeName(san_list), critical=False
     )
