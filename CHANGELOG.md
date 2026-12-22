@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.0 — 2026-12-22
+
+### ✨ Features
+- feat(operator): choose the key type for requested self-signed certs (ba02e14)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.0 (2ddbbab)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.9.1...v7.10.0)
+
+---
+
+
 ## v7.9.1 — 2026-12-22
 
 ### ✨ Features
