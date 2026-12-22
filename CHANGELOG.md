@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.11.1 — 2026-12-22
+
+### 🐛 Fixes
+- fix(acme): full chain for the operator, visible failures and recovery (de75441)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.11.1 (6250c54)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.11.0...v7.11.1)
+
+---
+
+
 ## v7.11.0 — 2026-12-22
 
 ### ✨ Features
