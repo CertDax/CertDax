@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.2 — 2026-12-22
+
+### 🐛 Fixes
+- fix(operator): stay quiet when a certificate's namespace is deleted (361af31)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.2 (c164f2b)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.1...v7.10.2)
+
+---
+
+
 ## v7.10.1 — 2026-12-22
 
 ### 🐛 Fixes
