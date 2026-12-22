@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.5 — 2026-12-22
+
+### 🐛 Fixes
+- fix(ca): take the Authority Key Identifier from the CA's own SKI (4b89454)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.5 (d258397)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.4...v7.10.5)
+
+---
+
+
 ## v7.10.4 — 2026-12-22
 
 ### 🐛 Fixes
