@@ -3,8 +3,12 @@ replicaCount: 1
 
 image:
   repository: ghcr.certdax.com/certdax/certdax/operator
-  tag: latest
-  pullPolicy: Always
+  # Empty = "v<Chart appVersion>", i.e. exactly the release this chart was
+  # published with, so a chart upgrade always rolls out the matching operator.
+  # Set e.g. "latest" to follow the newest build instead (then also set
+  # pullPolicy: Always and restart the deployment after a new release).
+  tag: ""
+  pullPolicy: IfNotPresent
 
 imagePullSecrets: []
 nameOverride: ""

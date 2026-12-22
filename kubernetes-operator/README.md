@@ -291,8 +291,9 @@ kubectl get cdxcert -w
 | `certdax.existingSecret`    | `""`                                       | Existing K8s secret with `api-key`   |
 | `certdax.syncInterval`      | `"1h"`                                     | Default sync interval                |
 | `watchNamespace`            | `""`                                       | Restrict to single namespace         |
-| `image.repository`          | `ghcr.io/certdax/certdax-operator`         | Operator image                       |
-| `image.tag`                 | `latest`                                   | Image tag                            |
+| `image.repository`          | `ghcr.certdax.com/certdax/certdax/operator` | Operator image                      |
+| `image.tag`                 | `""` (= `v<appVersion>`)                   | Image tag; empty follows the chart   |
+| `image.pullPolicy`          | `IfNotPresent`                             | Image pull policy                    |
 
 ## Building
 
