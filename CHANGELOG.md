@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.10.3 — 2026-12-22
+
+### 🐛 Fixes
+- fix(selfsigned): put IP addresses in the SAN as iPAddress entries (1fc9f7f)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.10.3 (1be6a1a)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.10.2...v7.10.3)
+
+---
+
+
 ## v7.10.2 — 2026-12-22
 
 ### 🐛 Fixes
