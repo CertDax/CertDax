@@ -239,6 +239,8 @@ When `certificateId` is `0`, the operator can request a new certificate via the 
 | `isCA`           | bool   | `false` | Create a CA certificate instead of a regular certificate           |
 | `autoRenew`      | bool   | `true`  | Enable automatic renewal in CertDax                                |
 | `validityDays`   | int    | `365`   | Validity period (self-signed only, ACME is determined by the CA)   |
+| `keyType`        | string | `rsa`   | Private key algorithm, self-signed only: `rsa` or `ec`             |
+| `keySize`        | int    | `4096` / `256` | `2048`/`3072`/`4096` for rsa, `256`/`384` for ec          |
 | `country`        | string | —       | ISO 3166-1 alpha-2 country code (e.g. `NL`)                       |
 | `state`          | string | —       | State or province name                                             |
 | `locality`       | string | —       | City or locality name                                              |

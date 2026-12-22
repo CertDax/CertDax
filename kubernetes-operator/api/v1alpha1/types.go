@@ -87,6 +87,17 @@ type CertificateRequest struct {
 	// +kubebuilder:default=365
 	ValidityDays int `json:"validityDays,omitempty"`
 
+	// KeyType is the private key algorithm for self-signed certificates: "rsa" or "ec".
+	// Empty means the CertDax default (rsa).
+	// +optional
+	// +kubebuilder:validation:Enum=rsa;ec
+	KeyType string `json:"keyType,omitempty"`
+
+	// KeySize is the key size: 2048/3072/4096 for rsa, 256/384 for ec.
+	// Empty means 4096 for rsa and 256 for ec.
+	// +optional
+	KeySize int `json:"keySize,omitempty"`
+
 	// Country is the ISO 3166-1 alpha-2 country code for the certificate subject (e.g. "NL").
 	// +optional
 	Country string `json:"country,omitempty"`
