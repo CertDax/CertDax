@@ -143,6 +143,19 @@ export default function CertificateDetail() {
     }
   };
 
+  const [savingReuseKey, setSavingReuseKey] = useState(false);
+  const handleToggleReuseKey = async (value: boolean) => {
+    setSavingReuseKey(true);
+    try {
+      await api.patch(`/certificates/${id}?reuse_key=${value}`);
+      fetchCert();
+    } catch {
+      // error handling via interceptor
+    } finally {
+      setSavingReuseKey(false);
+    }
+  };
+
   const handleSaveAutoRenew = async () => {
     setSavingAutoRenew(true);
     try {
@@ -749,6 +762,22 @@ export default function CertificateDetail() {
                 className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded transition-colors"
               >
                 Edit
+              </button>
+            )}
+          </div>
+          <div>
+            <span className="text-slate-500">Private key on renewal:</span>
+            <span className="ml-2 font-medium text-slate-900">{cert.reuse_key ? 'Kept' : 'New key'}</span>
+            {cert.reuse_key && (
+              <span className="ml-2 text-slate-500 text-xs">(for a pinned key, e.g. DANE TLSA 3 1 1)</span>
+            )}
+            {cert.status !== 'revoked' && (
+              <button
+                onClick={() => handleToggleReuseKey(!cert.reuse_key)}
+                disabled={savingReuseKey}
+                className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded transition-colors disabled:opacity-50"
+              >
+                {cert.reuse_key ? 'Use a new key' : 'Keep key'}
               </button>
             )}
           </div>

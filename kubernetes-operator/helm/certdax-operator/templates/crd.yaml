@@ -69,6 +69,9 @@ spec:
                       type: boolean
                       description: Enable automatic renewal.
                       default: true
+                    reuseKey:
+                      type: boolean
+                      description: "Keep the private key on renewal (type=acme), e.g. for a DANE TLSA 3 1 1 record."
                     validityDays:
                       type: integer
                       description: "Number of days the self-signed certificate is valid."

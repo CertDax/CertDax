@@ -13,6 +13,8 @@ class CertificateRequest(BaseModel):
     dns_provider_id: int | None = None
     challenge_type: str = "dns-01"
     auto_renew: bool = True
+    # Keep the private key on renewal (e.g. for a DANE TLSA 3 1 1 record)
+    reuse_key: bool = False
     renewal_threshold_days: int | None = None
     custom_oids: list[OidEntry] | None = None
     target_id: int | None = None
@@ -41,6 +43,7 @@ class CertificateResponse(BaseModel):
     issued_at: datetime | None = None
     expires_at: datetime | None = None
     auto_renew: bool
+    reuse_key: bool = False
     renewal_threshold_days: int | None = None
     custom_oids: str | None = None
     country: str | None = None

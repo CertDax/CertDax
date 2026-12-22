@@ -177,6 +177,51 @@ def _key_params(key_type: str | None, key_size: int | None) -> tuple[str, int]:
     return kt, size
 
 
+# ACME certificates the operator may get back instead of a new order
+_ACME_REUSABLE_STATUSES = ("valid", "issued", "pending", "processing", "renewing", "awaiting_dns_ownership")
+
+
+def _acme_key_algorithm(body: "K8sCertificateRequestBody") -> str:
+    """keyType/keySize of the CR as a CertDax ACME key algorithm. Without an
+    explicit keyType: ECDSA P-256 (the ACME default), not the self-signed rsa."""
+    if "key_type" not in body.model_fields_set:
+        return "ecdsa"
+    kt = (body.key_type or "").strip().lower()
+    if kt in ("ec", "ecdsa"):
+        if body.key_size in (None, 256):
+            return "ecdsa"
+        if body.key_size == 384:
+            return "ec-p384"
+        raise HTTPException(status_code=400, detail="key_size for ec must be 256 or 384")
+    if kt == "rsa":
+        if body.key_size in (None, 2048):
+            return "rsa-2048"
+        if body.key_size == 4096:
+            return "rsa-4096"
+        raise HTTPException(status_code=400, detail="key_size for an ACME rsa key must be 2048 or 4096")
+    raise HTTPException(status_code=400, detail="key_type must be rsa or ec")
+
+
+def _norm_key_algorithm(value: str | None) -> str:
+    from app.utils.crypto import generate_certificate_key_spec
+    return repr(generate_certificate_key_spec(value))
+
+
+def _same_acme_request(record, domains: list[str], dns_provider_id: int | None, key_algorithm: str) -> bool:
+    """Same names (order and case ignored), DNS provider and key algorithm."""
+    have = [record.common_name]
+    if record.san_domains:
+        try:
+            have += json.loads(record.san_domains)
+        except (TypeError, ValueError):
+            return False
+    if {d.lower() for d in have} != {d.lower() for d in domains}:
+        return False
+    if (record.dns_provider_id or None) != (dns_provider_id or None):
+        return False
+    return _norm_key_algorithm(record.key_algorithm) == _norm_key_algorithm(key_algorithm)
+
+
 class K8sCertificateRequestBody(BaseModel):
     common_name: str
     san_domains: str | None = None
@@ -186,6 +231,8 @@ class K8sCertificateRequestBody(BaseModel):
     ca_id: int | None = None
     is_ca: bool = False
     auto_renew: bool = True
+    # ACME: keep the private key on renewal (DANE TLSA 3 1 1 and the like)
+    reuse_key: bool = False
     validity_days: int = 365
     # Private key for self-signed certs: rsa (2048/3072/4096) or ec (256/384).
     key_type: str = "rsa"
@@ -221,21 +268,32 @@ def request_certificate_from_operator(
         if not ca:
             raise HTTPException(status_code=404, detail="ACME provider (CA) not found")
 
-        # Duplicate prevention: reuse an existing ACME cert with the same
-        # common_name and CA in the same group if it is still valid.
-        from datetime import datetime, timezone
-        existing = db.query(Certificate).filter(
-            Certificate.common_name == body.common_name,
-            Certificate.ca_id == body.provider_id,
-            Certificate.group_id == user.group_id,
-            Certificate.status.in_(["issued", "pending"]),
-        ).first()
-        if existing:
-            return {"id": existing.id, "type": "acme", "status": existing.status}
+        key_algorithm = _acme_key_algorithm(body)
 
         domains = [body.common_name]
         if body.san_domains:
-            domains += [d.strip() for d in body.san_domains.split(",") if d.strip()]
+            domains += [d.strip() for d in body.san_domains.split(",") if d.strip() and d.strip() != body.common_name]
+
+        # Duplicate prevention: hand back the existing ACME certificate for the
+        # same request (names, CA, DNS provider, key algorithm) in the same
+        # group, so a re-created CertDaxCertificate does not order a new one
+        # (rate limits) and an agent assignment keeps pointing at it. The
+        # reuseKey setting follows the latest request.
+        candidates = db.query(Certificate).filter(
+            Certificate.common_name == body.common_name,
+            Certificate.ca_id == body.provider_id,
+            Certificate.group_id == user.group_id,
+            Certificate.status.in_(list(_ACME_REUSABLE_STATUSES)),
+        ).all()
+        existing = next(
+            (c for c in candidates if _same_acme_request(c, domains, body.dns_provider_id, key_algorithm)),
+            None,
+        )
+        if existing:
+            if existing.reuse_key != body.reuse_key and not (body.reuse_key and existing.status == "revoked"):
+                existing.reuse_key = body.reuse_key
+                db.commit()
+            return {"id": existing.id, "type": "acme", "status": existing.status}
 
         san_json = json.dumps(domains) if len(domains) > 1 else None
 
@@ -246,6 +304,8 @@ def request_certificate_from_operator(
             dns_provider_id=body.dns_provider_id,
             challenge_type="dns-01",
             auto_renew=body.auto_renew,
+            reuse_key=body.reuse_key,
+            key_algorithm=key_algorithm,
             country=body.country,
             state=body.state,
             locality=body.locality,

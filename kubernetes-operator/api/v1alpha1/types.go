@@ -81,6 +81,10 @@ type CertificateRequest struct {
 	// +optional
 	// +kubebuilder:default=true
 	AutoRenew bool `json:"autoRenew,omitempty"`
+	// ReuseKey keeps the private key on renewal (type=acme), for a key that is
+	// pinned elsewhere, e.g. a DANE TLSA "3 1 1" record of a mail server.
+	// +optional
+	ReuseKey bool `json:"reuseKey,omitempty"`
 
 	// ValidityDays is the number of days the self-signed certificate is valid.
 	// +optional

@@ -342,6 +342,7 @@ type CertificateRequestPayload struct {
 	CaID               int    `json:"ca_id,omitempty"`
 	IsCA               bool   `json:"is_ca"`
 	AutoRenew          bool   `json:"auto_renew"`
+	ReuseKey           bool   `json:"reuse_key"`
 	ValidityDays       int    `json:"validity_days,omitempty"`
 	KeyType            string `json:"key_type,omitempty"`
 	KeySize            int    `json:"key_size,omitempty"`

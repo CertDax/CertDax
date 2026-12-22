@@ -922,6 +922,7 @@ def request_certificate(
         dns_provider_id=req.dns_provider_id,
         challenge_type=req.challenge_type,
         auto_renew=True if ca_has_ari else req.auto_renew,
+        reuse_key=req.reuse_key,
         renewal_threshold_days=req.renewal_threshold_days,
         custom_oids=custom_oids_json,
         country=req.country,
@@ -1060,10 +1061,12 @@ def update_certificate(
     auto_renew: bool | None = Query(default=None),
     renewal_threshold_days: int | None = Query(default=None, ge=1, le=365),
     clear_threshold: bool = Query(default=False, description="Set renewal_threshold_days to null (use system default)"),
+    reuse_key: bool | None = Query(default=None, description="Keep the private key on renewal"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Update mutable settings of an existing ACME certificate (auto-renewal on/off, threshold)."""
+    """Update mutable settings of an existing ACME certificate (auto-renewal on/off, threshold,
+    keeping the private key on renewal)."""
     cert = db.query(Certificate).filter(
         Certificate.id == cert_id,
         Certificate.group_id.in_(visible_group_ids(db, user, "certificates")),
@@ -1087,6 +1090,10 @@ def update_certificate(
         cert.renewal_threshold_days = None
     elif renewal_threshold_days is not None:
         cert.renewal_threshold_days = renewal_threshold_days
+    if reuse_key is not None:
+        if reuse_key and cert.status == "revoked":
+            raise HTTPException(status_code=400, detail="The key of a revoked certificate cannot be kept.")
+        cert.reuse_key = reuse_key
     cert.modified_by_user_id = user.id
     cert.updated_at = datetime.now(timezone.utc)
     db.commit()

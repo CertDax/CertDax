@@ -395,7 +395,10 @@ class AcmeClient:
         organizational_unit: str | None = None,
         key_algorithm: str | None = "ecdsa",
         replaces: str | None = None,
+        private_key=None,
     ) -> tuple[str, str, str]:
+        """Order and download a certificate. ``private_key``: sign the CSR with this
+        key (reuse on renewal) instead of generating a new one."""
         if not self.directory:
             await self.fetch_directory()
 
@@ -440,7 +443,8 @@ class AcmeClient:
         # in production support it, handshakes are ~10x cheaper, and the
         # cert is ~5x smaller. RSA stays available as an opt-in fallback
         # for clients still stuck on RSA-only TLS stacks.
-        private_key = generate_certificate_key(key_algorithm)
+        if private_key is None:
+            private_key = generate_certificate_key(key_algorithm)
         csr_der = create_csr(
             private_key, domains, custom_oids=custom_oids,
             country=country, state=state, locality=locality, organization=organization,
