@@ -694,14 +694,14 @@ func buildHeartbeatPayload(k8sClient client.Client, apiReader client.Reader, wat
 
 	// Gateway API and pods are read uncached (no informers, list only)
 	if apiReader != nil {
-		collectGatewayUsage(ctx, apiReader, used)
+		usage.CollectGateways(ctx, apiReader, used)
 	}
 
 	managed, ready, failed, pending := 0, 0, 0, 0
 	certs := []certdax.ManagedCert{}
 	if err := k8sClient.List(ctx, &certList, listOpts...); err == nil {
 		if apiReader != nil {
-			collectPodUsage(ctx, apiReader, certList.Items, used)
+			usage.CollectPods(ctx, apiReader, certList.Items, used)
 		}
 		managed = len(certList.Items)
 		for _, c := range certList.Items {

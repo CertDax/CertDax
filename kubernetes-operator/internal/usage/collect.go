@@ -1,4 +1,6 @@
-package main
+// Collectors that read the cluster for the usage index. They live here, not
+// in package main, because the image builds ./main.go on its own.
+package usage
 
 import (
 	"context"
@@ -10,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	certdaxv1alpha1 "github.com/certdax/kubernetes-operator/api/v1alpha1"
-	"github.com/certdax/kubernetes-operator/internal/usage"
 )
 
 // listGatewayAPI lists a Gateway API kind, preferring v1 and falling back to
@@ -26,9 +27,9 @@ func listGatewayAPI(ctx context.Context, r client.Reader, kind string) []unstruc
 	return nil
 }
 
-// collectGatewayUsage adds Gateways (listener certificateRefs) and the
+// CollectGateways adds Gateways (listener certificateRefs) and the
 // HTTPRoutes attached to those listeners to the index.
-func collectGatewayUsage(ctx context.Context, r client.Reader, ix usage.Index) {
+func CollectGateways(ctx context.Context, r client.Reader, ix Index) {
 	gateways := listGatewayAPI(ctx, r, "Gateway")
 	if len(gateways) == 0 {
 		return
@@ -36,9 +37,9 @@ func collectGatewayUsage(ctx context.Context, r client.Reader, ix usage.Index) {
 	ix.AddGateways(gateways, listGatewayAPI(ctx, r, "HTTPRoute"))
 }
 
-// collectPodUsage adds the workloads whose pods mount a managed secret. Only
+// CollectPods adds the workloads whose pods mount a managed secret. Only
 // the namespaces that hold managed secrets are listed.
-func collectPodUsage(ctx context.Context, r client.Reader, certs []certdaxv1alpha1.CertDaxCertificate, ix usage.Index) {
+func CollectPods(ctx context.Context, r client.Reader, certs []certdaxv1alpha1.CertDaxCertificate, ix Index) {
 	seen := map[string]bool{}
 	for _, c := range certs {
 		ns := c.Spec.SecretNamespace
