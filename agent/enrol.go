@@ -62,7 +62,7 @@ func ensureCertificate(cfg *Config) error {
 		caPEM = []byte(cfg.CAChainPEM)
 	}
 
-	vc := newVaultClient(cfg.VaultAddr, caPEM)
+	vc := newVaultClient(cfg.VaultAddr, vaultTrustPEM(caPEM, cfg))
 	token, err := acquireVaultToken(cfg, vc)
 	if err != nil {
 		return err
@@ -347,7 +347,7 @@ func (a *Agent) maybeRenewVaultToken() {
 		return
 	}
 	caPEM, _ := readStateFile(a.config.StateDir, stateCAPEM)
-	vc := newVaultClient(a.config.VaultAddr, caPEM)
+	vc := newVaultClient(a.config.VaultAddr, vaultTrustPEM(caPEM, &a.config))
 	token := strings.TrimSpace(string(cached))
 	if _, err := vc.RenewToken(token); err != nil {
 		// Permanent failure modes that warrant a fresh AppRole instead of

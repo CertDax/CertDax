@@ -44,6 +44,25 @@ type vaultClient struct {
 	hc   *http.Client
 }
 
+// vaultTrustPEM is the CA bundle for talking to Vault: the internal chain
+// in <state_dir>/ca.pem plus the ca_chain_pem from the config. The state
+// file is replaced by Vault's own chain after every issuance, but
+// vault_addr can sit behind a proxy whose certificate comes from another
+// CA (e.g. a lab CA that the installer added to ca_chain_pem via
+// Settings → CA for agents). Without the config chain every Vault call
+// after the first issuance failed with "certificate signed by unknown
+// authority" until the agent was re-enrolled.
+func vaultTrustPEM(statePEM []byte, cfg *Config) []byte {
+	if cfg == nil || strings.TrimSpace(cfg.CAChainPEM) == "" {
+		return statePEM
+	}
+	out := append([]byte(nil), statePEM...)
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	return append(out, []byte(cfg.CAChainPEM)...)
+}
+
 func newVaultClient(addr string, caPEM []byte) *vaultClient {
 	tr := &http.Transport{
 		// Per-request timeout is enforced by http.Client.Timeout; the
