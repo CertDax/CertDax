@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.13.3 — 2026-12-23
+
+### 🐛 Fixes
+- fix(operator): release the cleanup finalizer without re-adding foregroundDeletion (ad3c523)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.13.3 (3fb2168)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.13.2...v7.13.3)
+
+---
+
+
 ## v7.13.2 — 2026-12-23
 
 ### 🐛 Fixes
