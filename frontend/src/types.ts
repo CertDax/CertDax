@@ -276,6 +276,17 @@ export interface K8sManagedCert {
   message: string | null;
   ingresses: string[] | null;
   dashboard_managed?: boolean;
+  /** Everything that uses the secret (operator v7.13.0+): Ingress,
+   *  IngressRoute, Gateway, HTTPRoute and workloads that mount it. */
+  used_by?: K8sUsageRef[] | null;
+  used_by_truncated?: number;
+}
+
+export interface K8sUsageRef {
+  kind: string;
+  /** namespace/name */
+  name: string;
+  hosts?: string[] | null;
 }
 
 export interface K8sOperator {

@@ -165,6 +165,83 @@ spec:
                   number: 80
 ```
 
+### With the Gateway API
+
+```yaml
+apiVersion: certdax.com/v1alpha1
+kind: CertDaxCertificate
+metadata:
+  name: wildcard-cert
+  namespace: gateway
+spec:
+  certificateId: 12
+  type: acme
+  secretName: wildcard-tls
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: main
+  namespace: gateway
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: websecure
+      protocol: HTTPS
+      port: 443
+      hostname: "*.example.com"
+      tls:
+        certificateRefs:
+          - name: wildcard-tls
+```
+
+### PKCS#12 keystore (Windows, IIS, Java)
+
+Software that cannot read PEM gets a PFX next to `tls.crt` and `tls.key`.
+The shape matches cert-manager's `spec.keystores`, so tools written for a
+cert-manager Secret keep working:
+
+```yaml
+apiVersion: certdax.com/v1alpha1
+kind: CertDaxCertificate
+metadata:
+  name: winvm-cert
+  namespace: vms
+spec:
+  type: selfsigned
+  request:
+    commonName: winvm.example.internal
+    caId: 2
+    keyType: rsa
+    keySize: 2048
+    autoRenew: true
+  secretName: winvm-tls
+  keystores:
+    pkcs12:
+      create: true
+      passwordSecretRef:        # or: password: "..."
+        name: winvm-pfx
+        key: password
+      profile: LegacyDES        # LegacyRC2 (default) | LegacyDES | Modern2023
+```
+
+The Secret then also holds `keystore.p12` (key, certificate and chain) and,
+when a CA is known, `truststore.p12`. Use `LegacyDES` for Windows Server
+2016 and older, `Modern2023` (AES-256) where OpenSSL 3 or Windows Server
+2019+ reads it. The keystore is only rebuilt when the certificate, key, CA,
+password or profile changes; a missing password Secret leaves the TLS data
+in place and is reported in the status message.
+
+### Where a certificate is used
+
+The dashboard's **Used by** column shows, per certificate, what uses its
+Secret: Ingresses and Traefik IngressRoutes (`tls.secretName`), Gateway API
+Gateways (listener `tls.certificateRefs`) with the HTTPRoutes attached to those
+listeners, and the Deployments, StatefulSets, DaemonSets, CronJobs or Pods that
+mount the Secret. For this the operator needs `get`/`list` on `gateways`,
+`httproutes` and `pods`; the Helm chart grants that. Without the Gateway API
+CRDs or that access the column simply shows less.
+
 ### With Traefik TLSStore (Default Certificate)
 
 ```yaml

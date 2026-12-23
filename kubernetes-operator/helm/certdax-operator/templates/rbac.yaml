@@ -32,6 +32,14 @@ rules:
   - apiGroups: ["traefik.io"]
     resources: ["ingressroutes"]
     verbs: ["get", "list", "watch"]
+  # Gateway API Gateways and HTTPRoutes (for dashboard visibility)
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways", "httproutes"]
+    verbs: ["get", "list"]
+  # Pods (which workloads mount a managed secret, for dashboard visibility)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
   # Self-uninstall: ability to delete our own Deployment when the dashboard
   # requests a remote uninstall.
   - apiGroups: ["apps"]

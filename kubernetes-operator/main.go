@@ -44,6 +44,7 @@ import (
 	"github.com/certdax/kubernetes-operator/internal/controller"
 	"github.com/certdax/kubernetes-operator/internal/enrol"
 	"github.com/certdax/kubernetes-operator/internal/logbuffer"
+	"github.com/certdax/kubernetes-operator/internal/usage"
 )
 
 var version = "dev"
@@ -217,7 +218,7 @@ func main() {
 	// Heartbeat goroutine — re-uses the enrolment result captured above
 	if heartbeatClient != nil {
 		k8sClient := mgr.GetClient()
-		go runHeartbeat(heartbeatClient, k8sClient, namespace, 30*time.Second, logBuf)
+		go runHeartbeat(heartbeatClient, k8sClient, mgr.GetAPIReader(), namespace, 30*time.Second, logBuf)
 		setupLog.Info("Heartbeat reporting enabled")
 		if enrolCfg != nil && mtlsResult != nil {
 			go runEnrolmentMaintenance(enrolCfg, mtlsResult, heartbeatClient, 10*time.Minute)
@@ -351,7 +352,7 @@ func readMaybeFile(value string) string {
 	return v
 }
 
-func runHeartbeat(heartbeatClient *certdax.Client, k8sClient client.Client, watchNamespace string, interval time.Duration, logBuf *logbuffer.RingBuffer) {
+func runHeartbeat(heartbeatClient *certdax.Client, k8sClient client.Client, apiReader client.Reader, watchNamespace string, interval time.Duration, logBuf *logbuffer.RingBuffer) {
 	logger := ctrl.Log.WithName("heartbeat")
 
 	// Prime CPU measurement before waiting so first heartbeat already has a delta
@@ -380,7 +381,7 @@ func runHeartbeat(heartbeatClient *certdax.Client, k8sClient client.Client, watc
 		prevCPUTime = cpuTime
 		prevWall = now
 
-		payload := buildHeartbeatPayload(k8sClient, watchNamespace, cpuPercent, logBuf, k8sVersion)
+		payload := buildHeartbeatPayload(k8sClient, apiReader, watchNamespace, cpuPercent, logBuf, k8sVersion)
 		hbResp, err := heartbeatClient.SendHeartbeat(payload)
 		if err != nil {
 			logger.Error(err, "Failed to send heartbeat")
@@ -647,7 +648,7 @@ func discoverK8sVersion() string {
 	return info.GitVersion
 }
 
-func buildHeartbeatPayload(k8sClient client.Client, watchNamespace string, cpuPercent string, logBuf *logbuffer.RingBuffer, k8sVersion string) *certdax.HeartbeatPayload {
+func buildHeartbeatPayload(k8sClient client.Client, apiReader client.Reader, watchNamespace string, cpuPercent string, logBuf *logbuffer.RingBuffer, k8sVersion string) *certdax.HeartbeatPayload {
 	ctx := context.Background()
 
 	// Count managed CertDaxCertificates
@@ -658,6 +659,8 @@ func buildHeartbeatPayload(k8sClient client.Client, watchNamespace string, cpuPe
 	}
 	// Build a map of secret (ns/name) -> ingress/ingressroute names that reference it
 	secretToIngresses := map[string][]string{}
+	// and the fuller "used by" index (Ingress, IngressRoute, Gateway API, pods)
+	used := usage.Index{}
 
 	// Standard Kubernetes Ingresses
 	var ingressList networkingv1.IngressList
@@ -666,6 +669,7 @@ func buildHeartbeatPayload(k8sClient client.Client, watchNamespace string, cpuPe
 			for _, tls := range ing.Spec.TLS {
 				key := ing.Namespace + "/" + tls.SecretName
 				secretToIngresses[key] = append(secretToIngresses[key], ing.Namespace+"/"+ing.Name)
+				used.AddIngress("Ingress", ing.Namespace, ing.Name, tls.SecretName, tls.Hosts)
 			}
 		}
 	}
@@ -683,13 +687,22 @@ func buildHeartbeatPayload(k8sClient client.Client, watchNamespace string, cpuPe
 			if secretName, ok := tlsObj["secretName"].(string); ok && secretName != "" {
 				key := ir.GetNamespace() + "/" + secretName
 				secretToIngresses[key] = append(secretToIngresses[key], ir.GetNamespace()+"/"+ir.GetName())
+				used.AddIngress("IngressRoute", ir.GetNamespace(), ir.GetName(), secretName, nil)
 			}
 		}
+	}
+
+	// Gateway API and pods are read uncached (no informers, list only)
+	if apiReader != nil {
+		collectGatewayUsage(ctx, apiReader, used)
 	}
 
 	managed, ready, failed, pending := 0, 0, 0, 0
 	certs := []certdax.ManagedCert{}
 	if err := k8sClient.List(ctx, &certList, listOpts...); err == nil {
+		if apiReader != nil {
+			collectPodUsage(ctx, apiReader, certList.Items, used)
+		}
 		managed = len(certList.Items)
 		for _, c := range certList.Items {
 			if c.Status.Ready {
@@ -715,6 +728,7 @@ func buildHeartbeatPayload(k8sClient client.Client, watchNamespace string, cpuPe
 			}
 
 			_, isDashboardManaged := c.Labels[dashboardManagedLabel]
+			usedBy, usedByTruncated := used.For(ns + "/" + controller.SanitizeSecretName(c.Spec.SecretName))
 
 			certs = append(certs, certdax.ManagedCert{
 				CertificateID:    resolvedID,
@@ -727,6 +741,8 @@ func buildHeartbeatPayload(k8sClient client.Client, watchNamespace string, cpuPe
 				LastSyncedAt:     c.Status.LastSyncedAt,
 				Message:          c.Status.Message,
 				Ingresses:        secretToIngresses[ns+"/"+controller.SanitizeSecretName(c.Spec.SecretName)],
+				UsedBy:           usedBy,
+				UsedByTruncated:  usedByTruncated,
 				CRName:           c.Name,
 				DashboardManaged: isDashboardManaged,
 			})

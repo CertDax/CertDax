@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/certdax/kubernetes-operator/internal/usage"
 )
 
 // CertificateResponse is the JSON payload returned by the /api/k8s/certificate endpoints.
@@ -238,6 +240,12 @@ type ManagedCert struct {
 	Ingresses        []string `json:"ingresses,omitempty"`
 	CRName           string   `json:"cr_name,omitempty"`
 	DashboardManaged bool     `json:"dashboard_managed"`
+
+	// UsedBy lists every object that uses the secret: Ingresses, Traefik
+	// IngressRoutes, Gateway API Gateways and HTTPRoutes, and workloads
+	// that mount it. Ingresses is kept for older dashboards.
+	UsedBy          []usage.Ref `json:"used_by,omitempty"`
+	UsedByTruncated int         `json:"used_by_truncated,omitempty"`
 }
 
 // HeartbeatPayload is sent periodically to the CertDax backend.
