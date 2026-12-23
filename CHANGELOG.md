@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.13.1 — 2026-12-23
+
+### ✨ Features
+- feat(frontend): keep CertDax instances out of search engines (5acc83e)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.13.1 (8022743)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.13.0...v7.13.1)
+
+---
+
+
 ## v7.13.0 — 2026-12-23
 
 ### ✨ Features
