@@ -382,30 +382,54 @@ class AcmeClient:
 
         logger.info("Certificate revoked successfully")
 
-    async def request_certificate(
-        self,
-        domains: list[str],
-        challenge_type: str = "dns-01",
-        dns_provider=None,
-        custom_oids: list[dict] | None = None,
-        country: str | None = None,
-        state: str | None = None,
-        locality: str | None = None,
-        organization: str | None = None,
-        organizational_unit: str | None = None,
-        key_algorithm: str | None = "ecdsa",
-        replaces: str | None = None,
-        private_key=None,
-    ) -> tuple[str, str, str]:
-        """Order and download a certificate. ``private_key``: sign the CSR with this
-        key (reuse on renewal) instead of generating a new one."""
-        if not self.directory:
-            await self.fetch_directory()
+    async def _complete_dns_authorizations_together(self, authz_urls, dns_provider) -> None:
+        """dns-01 for providers that keep several TXT values on one name.
 
-        order_url, order = await self.create_order(domains, replaces=replaces)
-        logger.info(f"Created ACME order for {domains}")
+        Publishes the TXT records of every pending authorization first, waits
+        once, then answers all challenges and removes the records. An apex and
+        its wildcard share ``_acme-challenge.<domain>``; doing them one after
+        the other swapped the value within the TTL, and the CA's remote
+        validation perspectives still had the first value cached ("Incorrect
+        TXT record ... During secondary validation").
+        """
+        if dns_provider is None:
+            raise AcmeError("DNS provider required for dns-01 challenge")
+        published = []  # (authz_url, domain, challenge, clean_domain, record_name, value)
+        try:
+            for authz_url in authz_urls:
+                authz = await self.get_authorization(authz_url)
+                domain = authz["identifier"]["value"]
+                if authz.get("status") == "valid":
+                    # Still valid from an earlier order: nothing to prove.
+                    logger.info(f"Authorization already valid for {domain}")
+                    continue
+                challenge = self.select_challenge(authz, "dns-01")
+                value = self.get_dns_challenge_value(self.get_key_authorization(challenge["token"]))
+                clean_domain = domain.lstrip("*.")
+                record_name = f"_acme-challenge.{clean_domain}"
+                logger.info(f"Creating DNS TXT record: {record_name}")
+                await dns_provider.create_txt_record(clean_domain, record_name, value)
+                published.append((authz_url, domain, challenge, clean_domain, record_name, value))
 
-        for authz_url in order["authorizations"]:
+            if not published:
+                return
+            await asyncio.sleep(30)
+            for _authz_url, _domain, challenge, *_rest in published:
+                await self.respond_to_challenge(challenge["url"])
+            for authz_url, domain, *_rest in published:
+                await self.poll_authorization(authz_url)
+                logger.info(f"Authorization valid for {domain}")
+        finally:
+            for _authz_url, _domain, _challenge, clean_domain, record_name, value in published:
+                try:
+                    await dns_provider.delete_txt_record(clean_domain, record_name, value)
+                except Exception as e:
+                    logger.warning(f"Failed to cleanup DNS record: {e}")
+
+    async def _complete_authorizations_one_by_one(self, authz_urls, challenge_type, dns_provider) -> None:
+        """One authorization at a time (http-01, and DNS providers that keep a
+        single TXT value per name)."""
+        for authz_url in authz_urls:
             authz = await self.get_authorization(authz_url)
             domain = authz["identifier"]["value"]
             challenge = self.select_challenge(authz, challenge_type)
@@ -438,6 +462,34 @@ class AcmeClient:
                         )
                     except Exception as e:
                         logger.warning(f"Failed to cleanup DNS record: {e}")
+
+    async def request_certificate(
+        self,
+        domains: list[str],
+        challenge_type: str = "dns-01",
+        dns_provider=None,
+        custom_oids: list[dict] | None = None,
+        country: str | None = None,
+        state: str | None = None,
+        locality: str | None = None,
+        organization: str | None = None,
+        organizational_unit: str | None = None,
+        key_algorithm: str | None = "ecdsa",
+        replaces: str | None = None,
+        private_key=None,
+    ) -> tuple[str, str, str]:
+        """Order and download a certificate. ``private_key``: sign the CSR with this
+        key (reuse on renewal) instead of generating a new one."""
+        if not self.directory:
+            await self.fetch_directory()
+
+        order_url, order = await self.create_order(domains, replaces=replaces)
+        logger.info(f"Created ACME order for {domains}")
+
+        if challenge_type == "dns-01" and getattr(dns_provider, "supports_multiple_txt_values", False) is True:
+            await self._complete_dns_authorizations_together(order["authorizations"], dns_provider)
+        else:
+            await self._complete_authorizations_one_by_one(order["authorizations"], challenge_type, dns_provider)
 
         # Default to ECDSA P-256 — Let's Encrypt and every other ACME CA
         # in production support it, handshakes are ~10x cheaper, and the

@@ -948,6 +948,10 @@ class GoogleCloudDnsProvider(DnsProviderBase):
 class Rfc2136DnsProvider(DnsProviderBase):
     """Generic RFC 2136 (DNS UPDATE) provider with TSIG authentication.
 
+    TXT values are added next to existing ones (never replacing the RRset),
+    so the apex and wildcard challenge of one order, or another ACME client
+    such as cert-manager, can have a value on the same name at the same time.
+
     Works with any DNS server that supports RFC 2136 dynamic updates, such as
     BIND, Knot DNS, PowerDNS, NSD, and Technitium DNS.
 
@@ -992,6 +996,10 @@ class Rfc2136DnsProvider(DnsProviderBase):
         self.key_algorithm = key_algorithm.lower()
         self.zone = zone.strip().rstrip(".")
         self.ttl = ttl
+
+    # Several TXT values can live on one name at once: the ACME client
+    # publishes all challenges of an order together (see AcmeClient).
+    supports_multiple_txt_values = True
 
     def _resolve_algorithm(self):
         import dns.tsig
@@ -1118,7 +1126,9 @@ class Rfc2136DnsProvider(DnsProviderBase):
 
         zone = self._get_zone(name)
         update = dns.update.UpdateMessage(zone + ".")
-        update.replace(name + ".", self.ttl, dns.rdatatype.TXT, f'"{value}"')
+        # add, not replace: other values on this name (the other challenge of
+        # the same order, or another ACME client) must stay.
+        update.add(name + ".", self.ttl, dns.rdatatype.TXT, f'"{value}"')
         await self._send_update(update)
         logger.info(f"RFC 2136 TXT record created: {name}")
 
