@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.12.0 — 2026-12-23
+
+### ✨ Features
+- feat(operator): follow request changes, renew on demand, deletePolicy (f9b865c)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.12.0 (c85ba8b)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.11.2...v7.12.0)
+
+---
+
+
 ## v7.11.2 — 2026-12-23
 
 ### 🐛 Fixes
