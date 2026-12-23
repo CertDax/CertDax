@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.13.4 — 2026-12-23
+
+### 🐛 Fixes
+- fix(frontend): show the full "Used by" entries on the operator page (a32cd3f)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.13.4 (691fe4d)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.13.3...v7.13.4)
+
+---
+
+
 ## v7.13.3 — 2026-12-23
 
 ### 🐛 Fixes
