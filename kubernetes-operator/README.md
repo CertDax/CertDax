@@ -224,6 +224,7 @@ spec:
 | `includeCA`        | bool              | `true`       | Include CA cert in `ca.crt` field of the secret (ACME: the intermediates) |
 | `secretLabels`     | map[string]string | `{}`         | Additional labels for the TLS secret                       |
 | `secretAnnotations`| map[string]string | `{}`         | Additional annotations for the TLS secret                  |
+| `deletePolicy`     | string            | `Retain`     | `Delete`: remove the certificates this resource requested from CertDax when it is deleted or its request changes (not while another `CertDaxCertificate` uses them; never an id from `certificateId`, never a CA) |
 
 ### Request Block Fields
 
@@ -268,6 +269,26 @@ must belong to the API user's groups. The API user has to be in a group.
   CertDax retries failed requests of auto-renew certificates every 12 hours
   (`ACME_ERROR_RETRY_HOURS`); Renew in the dashboard retries at once.
 
+### Changing a request
+
+Changing `type` or the `request` block orders a new certificate. The secret keeps the current
+certificate until CertDax has issued the new one, then switches (`status.certificateId` follows).
+The status says `New certificate (id=N) for the changed request is being issued` meanwhile. With
+`deletePolicy: Delete` the replaced certificate is then removed from CertDax. A change CertDax
+answers with the same certificate (e.g. only `reuseKey`) does not order anything.
+
+### Renewing on demand
+
+Set the annotation `certdax.com/renew-requested` to a new value (for example a timestamp):
+
+```bash
+kubectl annotate cdxcert my-acme-cert certdax.com/renew-requested="$(date +%s)" --overwrite
+```
+
+The operator asks CertDax to renew once per value and writes the outcome to
+`certdax.com/renew-result` (`requested`, or `refused: <reason>`, e.g. a renewal already running
+or a certificate issued less than 7 days ago). Requires CertDax 7.12 or later.
+
 ### Status Fields
 
 | Field          | Description                              |
@@ -278,6 +299,7 @@ must belong to the API user's groups. The API user has to be in a group.
 | `expiresAt`    | Certificate expiry (ISO 8601)            |
 | `lastSyncedAt` | Last successful sync time                |
 | `message`      | Human-readable status message            |
+| `certdaxStatus`| State in CertDax: `valid`, `pending`, `processing`, `renewing` or `error` |
 | `conditions`   | Standard Kubernetes conditions           |
 
 ### kubectl Examples

@@ -3,9 +3,13 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	certdaxv1alpha1 "github.com/certdax/kubernetes-operator/api/v1alpha1"
@@ -60,9 +65,25 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 	if !certCR.DeletionTimestamp.IsZero() {
 		// Being deleted (e.g. its namespace is going away): writing a Secret
-		// or status now only produces "being terminated" errors.
+		// or status now only produces "being terminated" errors. With
+		// deletePolicy Delete, first remove what this resource requested.
+		if controllerutil.ContainsFinalizer(&certCR, CleanupFinalizer) {
+			return r.finishDelete(ctx, &certCR)
+		}
 		logger.V(1).Info("CertDaxCertificate is being deleted, skipping", "name", certCR.Name)
 		return ctrl.Result{}, nil
+	}
+	wantFinalizer := certCR.Spec.DeletePolicy == DeletePolicyDelete
+	if wantFinalizer != controllerutil.ContainsFinalizer(&certCR, CleanupFinalizer) {
+		base := certCR.DeepCopy()
+		if wantFinalizer {
+			controllerutil.AddFinalizer(&certCR, CleanupFinalizer)
+		} else {
+			controllerutil.RemoveFinalizer(&certCR, CleanupFinalizer)
+		}
+		if err := r.Patch(ctx, &certCR, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Determine sync interval
@@ -76,19 +97,16 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// ---- Certificate request flow ----
 	// If certificateId is 0 and a request block is provided, ask the backend
 	// to create a new certificate first.
+	// The annotation is written first and survives status conflicts, so it
+	// wins over the status (which can lag after a certificate switch).
 	certID := certCR.Spec.CertificateID
+	if certID == 0 {
+		certID = annotationInt(&certCR, AnnCertificateID)
+	}
 	if certID == 0 && certCR.Status.CertificateID != 0 {
-		// Already requested in a previous reconcile; use the stored ID.
 		certID = certCR.Status.CertificateID
 	}
-	// Fallback: check annotation in case status was lost
-	if certID == 0 {
-		if ann, ok := certCR.Annotations["certdax.com/certificate-id"]; ok {
-			if parsed, err := fmt.Sscanf(ann, "%d", &certID); err == nil && parsed == 1 && certID > 0 {
-				logger.Info("Recovered certificateId from annotation", "name", certCR.Name, "certificateId", certID)
-			}
-		}
-	}
+	justRequested := false
 
 	if certID == 0 {
 		if certCR.Spec.Request == nil {
@@ -103,27 +121,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 			"type", certCR.Spec.Type,
 		)
 
-		payload := &certdaxclient.CertificateRequestPayload{
-			CommonName:         certCR.Spec.Request.CommonName,
-			SANDomains:         certCR.Spec.Request.SANDomains,
-			Type:               certCR.Spec.Type,
-			ProviderID:         certCR.Spec.Request.ProviderID,
-			DnsProviderID:      certCR.Spec.Request.DnsProviderID,
-			CaID:               certCR.Spec.Request.CaID,
-			IsCA:               certCR.Spec.Request.IsCA,
-			AutoRenew:          certCR.Spec.Request.AutoRenew,
-			ReuseKey:           certCR.Spec.Request.ReuseKey,
-			ValidityDays:       certCR.Spec.Request.ValidityDays,
-			KeyType:            certCR.Spec.Request.KeyType,
-			KeySize:            certCR.Spec.Request.KeySize,
-			Country:            certCR.Spec.Request.Country,
-			State:              certCR.Spec.Request.State,
-			Locality:           certCR.Spec.Request.Locality,
-			Organization:       certCR.Spec.Request.Organization,
-			OrganizationalUnit: certCR.Spec.Request.OrganizationalUnit,
-		}
-
-		resp, err := r.CertDaxAPI.RequestCertificate(payload)
+		resp, err := r.CertDaxAPI.RequestCertificate(requestPayload(&certCR.Spec))
 		if err != nil {
 			r.updateStatus(ctx, &certCR, false, fmt.Sprintf("Failed to request certificate: %v", err), "", "")
 			logger.Error(err, "Failed to request certificate from CertDax")
@@ -146,7 +144,9 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if latest.Annotations == nil {
 			latest.Annotations = make(map[string]string)
 		}
-		latest.Annotations["certdax.com/certificate-id"] = fmt.Sprintf("%d", certID)
+		latest.Annotations[AnnCertificateID] = fmt.Sprintf("%d", certID)
+		latest.Annotations[AnnCertificateType] = certCR.Spec.Type
+		latest.Annotations[AnnRequestHash] = RequestHash(&certCR.Spec)
 		if err := r.Update(ctx, latest); err != nil {
 			logger.Error(err, "Failed to save certificate-id annotation")
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
@@ -169,6 +169,36 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if resp.Status != "issued" {
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
+		justRequested = true
+	}
+
+	// Type of the certificate currently in the Secret: a changed request can
+	// switch type (e.g. private CA -> ACME) only once the new one is issued.
+	currentType := certCR.Spec.Type
+	if t := certCR.Annotations[AnnCertificateType]; t != "" && certCR.Spec.CertificateID == 0 && !justRequested {
+		currentType = t
+	}
+
+	// A changed request block orders a new certificate; the current one is
+	// served until the new one is issued.
+	notice := ""
+	soon := false
+	if !justRequested && certCR.Spec.CertificateID == 0 && certCR.Spec.Request != nil {
+		notice, soon = r.followRequestChange(ctx, &certCR, &certID, &currentType)
+	}
+
+	// Renewal asked for via the certdax.com/renew-requested annotation.
+	if want := certCR.Annotations[AnnRenewRequested]; want != "" && want != certCR.Annotations[AnnRenewHandled] {
+		result := "requested"
+		if err := r.CertDaxAPI.RenewCertificate(currentType, certID); err != nil {
+			result = "refused: " + err.Error()
+		}
+		if err := r.patchAnnotations(ctx, &certCR, map[string]string{AnnRenewHandled: want, AnnRenewResult: result}); err != nil {
+			logger.Error(err, "Failed to record renewal result")
+		}
+		logger.Info("Renewal requested via annotation", "name", certCR.Name, "certificateId", certID, "result", result)
+		notice = joinNotice(notice, "Renewal "+result)
+		soon = true
 	}
 
 	logger.V(1).Info("Reconciling CertDaxCertificate",
@@ -178,9 +208,10 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	)
 
 	// Fetch certificate from CertDax API
-	certResp, err := r.CertDaxAPI.FetchCertificate(certCR.Spec.Type, certID)
+	certResp, err := r.CertDaxAPI.FetchCertificate(currentType, certID)
 	if err != nil {
 		if stderrors.Is(err, certdaxclient.ErrNotYetIssued) {
+			certCR.Status.CertDaxStatus = "pending"
 			// Only update status if it changed, to avoid triggering a watch event loop
 			if certCR.Status.Message != "Waiting for certificate to be issued" {
 				r.updateStatusWithReason(ctx, &certCR, false, "Waiting for certificate to be issued", "", "", "Pending")
@@ -190,6 +221,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		var failed *certdaxclient.RequestFailedError
 		if stderrors.As(err, &failed) {
+			certCR.Status.CertDaxStatus = "error"
 			// CertDax retries failed ACME requests itself; keep polling so the
 			// Secret appears as soon as a retry (or a manual Renew) succeeds.
 			msg := "CertDax could not issue the certificate: " + failed.Message
@@ -231,7 +263,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// tls.crt: for ACME the leaf plus the intermediates (full chain), as web
 	// and mail servers serve tls.crt as-is and clients need the intermediate.
 	// Private-CA certificates keep the leaf only (the root is in ca.crt).
-	tlsCrt := TLSCertificatePEM(certCR.Spec.Type, certResp)
+	tlsCrt := TLSCertificatePEM(currentType, certResp)
 
 	// Prepare secret data.
 	//
@@ -263,7 +295,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	secret.Labels = map[string]string{
 		"app.kubernetes.io/managed-by": "certdax-operator",
 		"certdax.com/certificate-id":   fmt.Sprintf("%d", certID),
-		"certdax.com/certificate-type": certCR.Spec.Type,
+		"certdax.com/certificate-type": currentType,
 	}
 	for k, v := range certCR.Spec.SecretLabels {
 		secret.Labels[k] = v
@@ -357,6 +389,16 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// serves the last issued certificate; say so, and look again sooner so
 	// the renewed certificate lands without waiting a full sync interval.
 	message, requeue := syncedMessage(certResp, syncInterval)
+	if notice != "" {
+		message = joinNotice(notice, message)
+	}
+	if soon && requeue > time.Minute {
+		requeue = time.Minute
+	}
+	certCR.Status.CertDaxStatus = certResp.Status
+	if certCR.Status.CertDaxStatus == "" {
+		certCR.Status.CertDaxStatus = "valid"
+	}
 	r.updateStatus(ctx, &certCR, true, message, certResp.CommonName, certResp.ExpiresAt)
 
 	return ctrl.Result{RequeueAfter: requeue}, nil
@@ -459,6 +501,12 @@ func (r *CertDaxCertificateReconciler) updateStatusWithReason(
 		latest.Status.ExpiresAt = expiresAt
 	}
 	latest.Status.SecretName = SanitizeSecretName(certCR.Spec.SecretName)
+	if certCR.Status.CertificateID != 0 {
+		latest.Status.CertificateID = certCR.Status.CertificateID
+	}
+	if certCR.Status.CertDaxStatus != "" {
+		latest.Status.CertDaxStatus = certCR.Status.CertDaxStatus
+	}
 
 	conditionType := "Ready"
 	conditionStatus := metav1.ConditionFalse
@@ -502,4 +550,282 @@ func (r *CertDaxCertificateReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		For(&certdaxv1alpha1.CertDaxCertificate{}).
 		Owns(&corev1.Secret{}).
 		Complete(r)
+}
+
+// Annotations and finalizer used by the operator.
+const (
+	AnnCertificateID   = "certdax.com/certificate-id"
+	AnnCertificateType = "certdax.com/certificate-type"
+	AnnRequestHash     = "certdax.com/request-hash"
+	AnnPendingID       = "certdax.com/pending-certificate-id"
+	AnnPendingType     = "certdax.com/pending-certificate-type"
+	AnnPendingHash     = "certdax.com/pending-request-hash"
+	// Set AnnRenewRequested to a new value (e.g. a timestamp) to renew once;
+	// the operator copies it to AnnRenewHandled and writes AnnRenewResult.
+	AnnRenewRequested = "certdax.com/renew-requested"
+	AnnRenewHandled   = "certdax.com/renew-handled"
+	AnnRenewResult    = "certdax.com/renew-result"
+
+	CleanupFinalizer   = "certdax.com/cleanup"
+	DeletePolicyDelete = "Delete"
+)
+
+// RequestHash identifies the requested certificate: type plus request block.
+func RequestHash(spec *certdaxv1alpha1.CertDaxCertificateSpec) string {
+	b, _ := json.Marshal(struct {
+		Type    string                              `json:"type"`
+		Request *certdaxv1alpha1.CertificateRequest `json:"request"`
+	}{spec.Type, spec.Request})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func requestPayload(spec *certdaxv1alpha1.CertDaxCertificateSpec) *certdaxclient.CertificateRequestPayload {
+	q := spec.Request
+	return &certdaxclient.CertificateRequestPayload{
+		CommonName:         q.CommonName,
+		SANDomains:         q.SANDomains,
+		Type:               spec.Type,
+		ProviderID:         q.ProviderID,
+		DnsProviderID:      q.DnsProviderID,
+		CaID:               q.CaID,
+		IsCA:               q.IsCA,
+		AutoRenew:          q.AutoRenew,
+		ReuseKey:           q.ReuseKey,
+		ValidityDays:       q.ValidityDays,
+		KeyType:            q.KeyType,
+		KeySize:            q.KeySize,
+		Country:            q.Country,
+		State:              q.State,
+		Locality:           q.Locality,
+		Organization:       q.Organization,
+		OrganizationalUnit: q.OrganizationalUnit,
+	}
+}
+
+func annotationInt(cr *certdaxv1alpha1.CertDaxCertificate, key string) int {
+	n, err := strconv.Atoi(cr.Annotations[key])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func joinNotice(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	return a + "; " + b
+}
+
+// patchAnnotations sets annotations (an empty value removes one) on the
+// stored object and mirrors them on cr.
+func (r *CertDaxCertificateReconciler) patchAnnotations(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate, set map[string]string) error {
+	latest := &certdaxv1alpha1.CertDaxCertificate{}
+	if err := r.Get(ctx, types.NamespacedName{Name: cr.Name, Namespace: cr.Namespace}, latest); err != nil {
+		return err
+	}
+	base := latest.DeepCopy()
+	if latest.Annotations == nil {
+		latest.Annotations = map[string]string{}
+	}
+	if cr.Annotations == nil {
+		cr.Annotations = map[string]string{}
+	}
+	for k, v := range set {
+		if v == "" {
+			delete(latest.Annotations, k)
+			delete(cr.Annotations, k)
+		} else {
+			latest.Annotations[k] = v
+			cr.Annotations[k] = v
+		}
+	}
+	return r.Patch(ctx, latest, client.MergeFrom(base))
+}
+
+// followRequestChange handles a request block that differs from the one the
+// current certificate was requested with: it orders the new certificate and,
+// once CertDax has issued it, switches certID/currentType to it. Until then
+// the current certificate keeps being served. Returns a status notice and
+// whether to look again soon.
+func (r *CertDaxCertificateReconciler) followRequestChange(
+	ctx context.Context,
+	cr *certdaxv1alpha1.CertDaxCertificate,
+	certID *int,
+	currentType *string,
+) (string, bool) {
+	logger := log.FromContext(ctx)
+	want := RequestHash(&cr.Spec)
+	stored := cr.Annotations[AnnRequestHash]
+	if stored == "" {
+		// Requested before the operator tracked requests: adopt as is.
+		if err := r.patchAnnotations(ctx, cr, map[string]string{AnnRequestHash: want, AnnCertificateType: *currentType}); err != nil {
+			logger.Error(err, "Failed to record request hash")
+		}
+		return "", false
+	}
+	if stored == want {
+		if cr.Annotations[AnnPendingID] != "" {
+			// The change was undone before the new certificate arrived.
+			r.discardPending(ctx, cr)
+		}
+		return "", false
+	}
+
+	pendingID := annotationInt(cr, AnnPendingID)
+	if cr.Annotations[AnnPendingHash] != want {
+		if pendingID != 0 {
+			r.discardPending(ctx, cr) // ordered for an earlier change
+		}
+		resp, err := r.CertDaxAPI.RequestCertificate(requestPayload(&cr.Spec))
+		if err != nil {
+			logger.Error(err, "Requesting the changed certificate failed", "name", cr.Name)
+			return fmt.Sprintf("The request changed, but CertDax refused the new certificate (%v); the current certificate stays", err), true
+		}
+		if resp.ID == *certID && cr.Spec.Type == *currentType {
+			// CertDax handed back the same certificate (only e.g. reuseKey changed).
+			_ = r.patchAnnotations(ctx, cr, map[string]string{AnnRequestHash: want})
+			return "", false
+		}
+		pendingID = resp.ID
+		if err := r.patchAnnotations(ctx, cr, map[string]string{
+			AnnPendingID:   strconv.Itoa(pendingID),
+			AnnPendingType: cr.Spec.Type,
+			AnnPendingHash: want,
+		}); err != nil {
+			logger.Error(err, "Failed to record the pending certificate")
+		}
+		logger.Info("Request changed, new certificate requested", "name", cr.Name, "current", *certID, "new", pendingID)
+	}
+
+	if _, err := r.CertDaxAPI.FetchCertificate(cr.Spec.Type, pendingID); err != nil {
+		var failed *certdaxclient.RequestFailedError
+		if stderrors.As(err, &failed) {
+			return fmt.Sprintf("The new certificate (id=%d) for the changed request failed in CertDax: %s; the current certificate stays", pendingID, failed.Message), true
+		}
+		return fmt.Sprintf("New certificate (id=%d) for the changed request is being issued; the current certificate stays until then", pendingID), true
+	}
+
+	// Issued: switch over.
+	oldID, oldType := *certID, *currentType
+	if err := r.patchAnnotations(ctx, cr, map[string]string{
+		AnnCertificateID:   strconv.Itoa(pendingID),
+		AnnCertificateType: cr.Spec.Type,
+		AnnRequestHash:     want,
+		AnnPendingID:       "",
+		AnnPendingType:     "",
+		AnnPendingHash:     "",
+	}); err != nil {
+		logger.Error(err, "Failed to switch to the new certificate")
+		return "Switching to the new certificate failed; retrying", true
+	}
+	*certID, *currentType = pendingID, cr.Spec.Type
+	cr.Status.CertificateID = pendingID
+	logger.Info("Switched to the certificate of the changed request", "name", cr.Name, "old", oldID, "new", pendingID)
+	if cr.Spec.DeletePolicy == DeletePolicyDelete && oldID != pendingID {
+		if err := r.deleteInCertDax(ctx, cr, oldType, oldID); err != nil {
+			logger.Error(err, "Removing the replaced certificate from CertDax failed", "certificateId", oldID)
+		}
+	}
+	return "Switched to the new certificate after the request changed", false
+}
+
+// discardPending forgets a pending certificate (and removes it from CertDax
+// with deletePolicy Delete).
+func (r *CertDaxCertificateReconciler) discardPending(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate) {
+	id, typ := annotationInt(cr, AnnPendingID), cr.Annotations[AnnPendingType]
+	_ = r.patchAnnotations(ctx, cr, map[string]string{AnnPendingID: "", AnnPendingType: "", AnnPendingHash: ""})
+	if id != 0 && typ != "" && cr.Spec.DeletePolicy == DeletePolicyDelete {
+		if err := r.deleteInCertDax(ctx, cr, typ, id); err != nil {
+			log.FromContext(ctx).Error(err, "Removing the abandoned certificate from CertDax failed", "certificateId", id)
+		}
+	}
+}
+
+// usedElsewhere reports whether another CertDaxCertificate (not being
+// deleted) serves or waits for this certificate.
+func (r *CertDaxCertificateReconciler) usedElsewhere(ctx context.Context, self *certdaxv1alpha1.CertDaxCertificate, certType string, certID int) (bool, error) {
+	var all certdaxv1alpha1.CertDaxCertificateList
+	if err := r.List(ctx, &all); err != nil {
+		return false, err
+	}
+	for i := range all.Items {
+		o := &all.Items[i]
+		if (o.Namespace == self.Namespace && o.Name == self.Name) || !o.DeletionTimestamp.IsZero() {
+			continue
+		}
+		curType := o.Annotations[AnnCertificateType]
+		if curType == "" {
+			curType = o.Spec.Type
+		}
+		ids := []struct {
+			t  string
+			id int
+		}{
+			{o.Spec.Type, o.Spec.CertificateID},
+			{curType, annotationInt(o, AnnCertificateID)},
+			{curType, o.Status.CertificateID},
+			{o.Annotations[AnnPendingType], annotationInt(o, AnnPendingID)},
+		}
+		for _, x := range ids {
+			if x.id == certID && x.t == certType {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// deleteInCertDax removes a certificate this resource requested, unless
+// another CertDaxCertificate still uses it.
+func (r *CertDaxCertificateReconciler) deleteInCertDax(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate, certType string, certID int) error {
+	if certID == 0 || certType == "" {
+		return nil
+	}
+	used, err := r.usedElsewhere(ctx, cr, certType, certID)
+	if err != nil {
+		return err
+	}
+	if used {
+		log.FromContext(ctx).Info("Certificate still used by another CertDaxCertificate, kept in CertDax", "certificateId", certID)
+		return nil
+	}
+	return r.CertDaxAPI.DeleteCertificate(certType, certID)
+}
+
+// finishDelete runs the Delete policy for a resource being deleted, then
+// releases it. A CertDax outage is retried for up to 10 minutes; after that
+// the resource is released anyway so a namespace deletion never hangs.
+func (r *CertDaxCertificateReconciler) finishDelete(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	var errs []error
+	curType := cr.Annotations[AnnCertificateType]
+	if curType == "" {
+		curType = cr.Spec.Type
+	}
+	// Only what this resource requested (annotation), never an id given in
+	// spec.certificateId.
+	if err := r.deleteInCertDax(ctx, cr, curType, annotationInt(cr, AnnCertificateID)); err != nil {
+		errs = append(errs, err)
+	}
+	if err := r.deleteInCertDax(ctx, cr, cr.Annotations[AnnPendingType], annotationInt(cr, AnnPendingID)); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 && time.Since(cr.DeletionTimestamp.Time) < 10*time.Minute {
+		logger.Error(stderrors.Join(errs...), "Removing the certificate from CertDax failed, retrying", "name", cr.Name)
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	if len(errs) > 0 {
+		logger.Error(stderrors.Join(errs...), "Giving up removing the certificate from CertDax; it stays there", "name", cr.Name)
+	}
+	base := cr.DeepCopy()
+	controllerutil.RemoveFinalizer(cr, CleanupFinalizer)
+	if err := r.Patch(ctx, cr, client.MergeFrom(base)); err != nil && !errors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
 }

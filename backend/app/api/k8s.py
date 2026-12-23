@@ -136,6 +136,68 @@ _ACME_SERVABLE_STATUSES = (
 )
 
 
+# --- Renew / delete on behalf of the operator (CertDax 7.12+) ---
+#
+# The operator renews when a CertDaxCertificate gets a new
+# certdax.com/renew-requested annotation, and deletes the certificates it
+# requested with deletePolicy Delete. Both run the dashboard's own handlers,
+# so the same visibility, in-progress and 7-day rules apply.
+
+_K8S_TYPES = ("acme", "selfsigned")
+
+
+def _selfsigned_for_operator(db: Session, user: User, cert_id: int) -> SelfSignedCertificate:
+    cert = db.query(SelfSignedCertificate).filter(
+        SelfSignedCertificate.id == cert_id,
+        SelfSignedCertificate.group_id.in_(visible_group_ids(db, user, "self_signed")),
+    ).first()
+    if not cert:
+        raise HTTPException(status_code=404, detail="Certificate not found")
+    return cert
+
+
+@router.post("/certificate/{cert_type}/{cert_id}/renew", summary="Renew a certificate for the K8s operator")
+def renew_for_operator(
+    cert_type: str,
+    cert_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if cert_type not in _K8S_TYPES:
+        raise HTTPException(status_code=404, detail="Unknown certificate type")
+    if cert_type == "acme":
+        from app.api.certificates import renew_certificate
+        renew_certificate(cert_id, db=db, user=user)
+        return {"id": cert_id, "status": "renewing"}
+    cert = _selfsigned_for_operator(db, user, cert_id)
+    if cert.is_ca:
+        raise HTTPException(status_code=409, detail="CA certificates are not renewed by the operator")
+    from app.api.selfsigned import renew_self_signed
+    renew_self_signed(cert_id, validity_days=None, include_code_signing=False, db=db, user=user)
+    return {"id": cert_id, "status": "valid"}
+
+
+@router.delete("/certificate/{cert_type}/{cert_id}", summary="Delete a certificate the K8s operator requested")
+def delete_for_operator(
+    cert_type: str,
+    cert_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Never forced: a certificate still assigned to agents stays (409).
+    CA certificates are never deleted this way."""
+    if cert_type not in _K8S_TYPES:
+        raise HTTPException(status_code=404, detail="Unknown certificate type")
+    if cert_type == "acme":
+        from app.api.certificates import delete_certificate
+        return delete_certificate(cert_id, force=False, db=db, user=user)
+    cert = _selfsigned_for_operator(db, user, cert_id)
+    if cert.is_ca:
+        raise HTTPException(status_code=409, detail="CA certificates are never deleted by the operator")
+    from app.api.selfsigned import delete_self_signed
+    return delete_self_signed(cert_id, force=False, db=db, user=user)
+
+
 # --- Certificate request endpoint (operator creates certs via YAML) ---
 
 
