@@ -11,7 +11,7 @@
 
 # CertDax release (no "v"). Written by the release pipeline; drives the
 # Helm charts' appVersion, which is also the default image tag in Helm.
-certdax: "7.13.3"
+certdax: "7.13.4"
 # OpenBao server, migration and init images. Keep on 2.7.x: 2.7 is the last
 # release whose `bao operator migrate` still reads the legacy `file`
 # backend, which the compose and Helm migrations rely on (removed in 2.8).
