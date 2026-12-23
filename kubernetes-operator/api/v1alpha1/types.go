@@ -60,6 +60,51 @@ type CertDaxCertificateSpec struct {
 	// +kubebuilder:validation:Enum=Retain;Delete
 	// +kubebuilder:default=Retain
 	DeletePolicy string `json:"deletePolicy,omitempty"`
+
+	// Keystores adds keystore files next to tls.crt and tls.key, for
+	// software that cannot read PEM (Windows, IIS, Java). Same shape as
+	// cert-manager's Certificate spec.keystores.
+	// +optional
+	Keystores *CertificateKeystores `json:"keystores,omitempty"`
+}
+
+// CertificateKeystores lists the keystore formats to write into the Secret.
+type CertificateKeystores struct {
+	// PKCS12 writes keystore.p12 (private key, certificate and chain) and,
+	// when a CA is known, truststore.p12 (the CA only).
+	// +optional
+	PKCS12 *PKCS12Keystore `json:"pkcs12,omitempty"`
+}
+
+// PKCS12Keystore configures the PKCS#12 (PFX) keystore.
+type PKCS12Keystore struct {
+	// Create turns the keystore on.
+	Create bool `json:"create"`
+
+	// Password protects the keystore. Set this or PasswordSecretRef.
+	// +optional
+	Password string `json:"password,omitempty"`
+
+	// PasswordSecretRef reads the password from a Secret in the namespace
+	// of this resource. Set this or Password.
+	// +optional
+	PasswordSecretRef *SecretKeySelector `json:"passwordSecretRef,omitempty"`
+
+	// Profile is the encryption of the keystore: LegacyRC2 (default, read
+	// by everything), LegacyDES (Windows Server 2016 and older) or
+	// Modern2023 (AES-256, OpenSSL 3 and Windows Server 2019+).
+	// +optional
+	// +kubebuilder:validation:Enum=LegacyRC2;LegacyDES;Modern2023
+	Profile string `json:"profile,omitempty"`
+}
+
+// SecretKeySelector points at one key of a Secret.
+type SecretKeySelector struct {
+	// Name of the Secret.
+	Name string `json:"name"`
+	// Key in the Secret; defaults to "password".
+	// +optional
+	Key string `json:"key,omitempty"`
 }
 
 // CertificateRequest defines parameters for requesting a new certificate via the CertDax API.

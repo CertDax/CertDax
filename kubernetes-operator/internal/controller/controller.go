@@ -311,6 +311,15 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		secret.Annotations[k] = v
 	}
 
+	// PKCS#12 keystore (spec.keystores.pkcs12), for Windows/IIS/Java
+	if !isCAOnly {
+		var prev *corev1.Secret
+		if secretExists {
+			prev = existingSecret
+		}
+		notice = joinNotice(notice, r.applyPKCS12(ctx, &certCR, secret, prev))
+	}
+
 	// Set owner reference only if secret is in the same namespace
 	if secretNamespace == certCR.Namespace {
 		secret.OwnerReferences = []metav1.OwnerReference{
@@ -327,7 +336,10 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 				string(existingSecret.Data["ca.crt"]) == certResp.CertificatePEM
 		} else {
 			unchanged = string(existingSecret.Data[corev1.TLSCertKey]) == tlsCrt &&
-				string(existingSecret.Data[corev1.TLSPrivateKeyKey]) == certResp.PrivateKeyPEM
+				string(existingSecret.Data[corev1.TLSPrivateKeyKey]) == certResp.PrivateKeyPEM &&
+				string(existingSecret.Data[KeystoreP12Key]) == string(secret.Data[KeystoreP12Key]) &&
+				string(existingSecret.Data[TruststoreP12Key]) == string(secret.Data[TruststoreP12Key]) &&
+				existingSecret.Annotations[PKCS12ProfileAnnot] == secret.Annotations[PKCS12ProfileAnnot]
 		}
 		if unchanged {
 			logger.V(1).Info("TLS secret already up to date, skipping update", "secret", secret.Name, "namespace", secret.Namespace)

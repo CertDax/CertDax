@@ -130,6 +130,41 @@ spec:
                     - Retain
                     - Delete
                   default: Retain
+                keystores:
+                  type: object
+                  description: "Keystore files next to tls.crt and tls.key, for software that cannot read PEM (Windows, IIS, Java). Same shape as cert-manager's spec.keystores."
+                  properties:
+                    pkcs12:
+                      type: object
+                      description: "Writes keystore.p12 (key, certificate and chain) and, when a CA is known, truststore.p12."
+                      required:
+                        - create
+                      properties:
+                        create:
+                          type: boolean
+                          description: Turns the PKCS#12 keystore on.
+                        password:
+                          type: string
+                          description: "Keystore password. Set this or passwordSecretRef."
+                        passwordSecretRef:
+                          type: object
+                          description: "Secret (in the namespace of this resource) that holds the keystore password. Set this or password."
+                          required:
+                            - name
+                          properties:
+                            name:
+                              type: string
+                              description: Name of the Secret.
+                            key:
+                              type: string
+                              description: "Key in the Secret (default: password)."
+                        profile:
+                          type: string
+                          description: "LegacyRC2 (default), LegacyDES (Windows Server 2016 and older) or Modern2023 (AES-256)."
+                          enum:
+                            - LegacyRC2
+                            - LegacyDES
+                            - Modern2023
             status:
               type: object
               properties:
