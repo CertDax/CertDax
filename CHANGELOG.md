@@ -1,5 +1,24 @@
 # Changelog
 
+## v7.13.0 — 2026-12-23
+
+### ✨ Features
+- feat(operator): PKCS#12 keystore in the Secret (spec.keystores.pkcs12) (b0f2f17)
+- feat(operator): show Gateway API routes and workloads in "Used by" (c824870)
+
+### 🐛 Fixes
+- fix(operator): build the usage collectors with ./main.go (cf67144)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.13.0 (aa0c8f0)
+- chore(release): v7.13.0 (b1011ef)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.12.1...v7.13.0)
+
+---
+
+
 ## v7.12.1 — 2026-12-23
 
 ### 🐛 Fixes
