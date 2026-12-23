@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.13.2 — 2026-12-23
+
+### 🐛 Fixes
+- fix(frontend): stop the dashboard from being framed behind a reverse proxy (fd8a4aa)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.13.2 (dbe4346)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.13.1...v7.13.2)
+
+---
+
+
 ## v7.13.1 — 2026-12-23
 
 ### ✨ Features
