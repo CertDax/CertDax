@@ -49,6 +49,17 @@ type CertDaxCertificateSpec struct {
 	// SecretAnnotations are additional annotations to apply to the created TLS secret.
 	// +optional
 	SecretAnnotations map[string]string `json:"secretAnnotations,omitempty"`
+
+	// DeletePolicy decides what happens in CertDax when this resource is
+	// deleted, or when a changed request replaced the certificate: "Retain"
+	// (default) keeps the certificate in CertDax, "Delete" removes the
+	// certificates this resource requested, unless another
+	// CertDaxCertificate still uses them. Certificates set via certificateId
+	// and CA certificates are never deleted.
+	// +optional
+	// +kubebuilder:validation:Enum=Retain;Delete
+	// +kubebuilder:default=Retain
+	DeletePolicy string `json:"deletePolicy,omitempty"`
 }
 
 // CertificateRequest defines parameters for requesting a new certificate via the CertDax API.
@@ -151,6 +162,11 @@ type CertDaxCertificateStatus struct {
 	// Message contains a human-readable status message.
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// CertDaxStatus is the certificate's state in CertDax: valid, pending,
+	// processing, renewing or error.
+	// +optional
+	CertDaxStatus string `json:"certdaxStatus,omitempty"`
 
 	// Conditions represent the latest available observations.
 	// +optional

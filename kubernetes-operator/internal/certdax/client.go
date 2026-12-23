@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -376,6 +377,64 @@ type CertificateRequestPayload struct {
 	Locality           string `json:"locality,omitempty"`
 	Organization       string `json:"organization,omitempty"`
 	OrganizationalUnit string `json:"organizational_unit,omitempty"`
+}
+
+// RenewCertificate asks CertDax to renew a certificate (CertDax 7.12+).
+// A refusal (e.g. a renewal already running, or issued less than 7 days ago)
+// is returned as an error with CertDax's reason.
+func (c *Client) RenewCertificate(certType string, certID int) error {
+	_, err := c.send("POST", fmt.Sprintf("%s/k8s/certificate/%s/%d/renew", c.BaseURL, certType, certID))
+	return err
+}
+
+// DeleteCertificate deletes a certificate in CertDax (CertDax 7.12+).
+// A certificate that is already gone is not an error.
+func (c *Client) DeleteCertificate(certType string, certID int) error {
+	_, err := c.send("DELETE", fmt.Sprintf("%s/k8s/certificate/%s/%d", c.BaseURL, certType, certID))
+	if stderrors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// send makes a body-less call and turns a non-2xx answer into an error
+// carrying CertDax's "detail".
+func (c *Client) send(method, url string) ([]byte, error) {
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("calling CertDax: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var detail struct {
+			Detail any `json:"detail"`
+		}
+		msg := strings.TrimSpace(string(body))
+		if json.Unmarshal(body, &detail) == nil && detail.Detail != nil {
+			if s, ok := detail.Detail.(string); ok {
+				msg = s
+			} else if b, err := json.Marshal(detail.Detail); err == nil {
+				msg = string(b)
+			}
+		}
+		return nil, fmt.Errorf("CertDax returned %d: %s", resp.StatusCode, msg)
+	}
+	return body, nil
 }
 
 // CertificateRequestResponse is the JSON response from the request endpoint.

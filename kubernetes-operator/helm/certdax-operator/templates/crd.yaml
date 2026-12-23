@@ -123,6 +123,13 @@ spec:
                   additionalProperties:
                     type: string
                   description: Additional annotations for the TLS secret.
+                deletePolicy:
+                  type: string
+                  description: "Retain (default) keeps the certificate in CertDax when this resource is deleted or its request changes; Delete removes certificates this resource requested, unless another CertDaxCertificate uses them."
+                  enum:
+                    - Retain
+                    - Delete
+                  default: Retain
             status:
               type: object
               properties:
@@ -141,6 +148,9 @@ spec:
                   type: string
                 message:
                   type: string
+                certdaxStatus:
+                  type: string
+                  description: "State in CertDax: valid, pending, processing, renewing or error."
                 conditions:
                   type: array
                   items:
