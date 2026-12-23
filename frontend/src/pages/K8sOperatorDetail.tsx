@@ -29,9 +29,12 @@ import {
   Plus,
   X,
   KeyRound,
+  Network,
+  Route,
+  Box,
 } from 'lucide-react';
 import api from '../services/api';
-import type { K8sOperator, Certificate, SelfSignedCertificate } from '../types';
+import type { K8sOperator, K8sManagedCert, Certificate, SelfSignedCertificate } from '../types';
 import StatusBadge from '../components/StatusBadge';
 
 export default function K8sOperatorDetailPage() {
@@ -1212,7 +1215,7 @@ kubectl get cdxcert`}
                   <th className="px-6 py-3">Type</th>
                   <th className="px-6 py-3">Secret</th>
                   <th className="px-6 py-3">Namespace</th>
-                  <th className="px-6 py-3">Ingress</th>
+                  <th className="px-6 py-3">Used by</th>
                   <th className="px-6 py-3">Expires</th>
                   <th className="px-6 py-3">Last Synced</th>
                   <th className="px-6 py-3"></th>
@@ -1263,18 +1266,7 @@ kubectl get cdxcert`}
                       {cert.namespace}
                     </td>
                     <td className="px-6 py-3 text-sm text-slate-600">
-                      {cert.ingresses && cert.ingresses.length > 0 ? (
-                        <div className="flex flex-col gap-1">
-                          {cert.ingresses.map((ing, j) => (
-                            <span key={j} className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full w-fit">
-                              <Globe className="w-3 h-3" />
-                              {ing}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">-</span>
-                      )}
+                      <UsedBy cert={cert} />
                     </td>
                     <td className="px-6 py-3 text-sm text-slate-600">
                       {cert.expires_at
@@ -1473,6 +1465,48 @@ kubectl get cdxcert`}
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const USAGE_STYLE: Record<string, { icon: typeof Globe; cls: string }> = {
+  Ingress: { icon: Globe, cls: 'text-sky-700 bg-sky-50' },
+  IngressRoute: { icon: Globe, cls: 'text-sky-700 bg-sky-50' },
+  Gateway: { icon: Network, cls: 'text-indigo-700 bg-indigo-50' },
+  HTTPRoute: { icon: Route, cls: 'text-violet-700 bg-violet-50' },
+};
+const WORKLOAD_STYLE = { icon: Box, cls: 'text-emerald-700 bg-emerald-50' };
+
+/** "Used by" cell: Ingresses, IngressRoutes, Gateways, HTTPRoutes and
+ *  workloads that mount the secret. Older operators only send ingresses. */
+function UsedBy({ cert }: { cert: K8sManagedCert }) {
+  const refs = cert.used_by && cert.used_by.length > 0
+    ? cert.used_by
+    : (cert.ingresses || []).map((name) => ({ kind: 'Ingress', name, hosts: null }));
+  if (refs.length === 0) return <span className="text-slate-400">-</span>;
+  return (
+    <div className="flex flex-col gap-1">
+      {refs.map((r, j) => {
+        const style = USAGE_STYLE[r.kind] || WORKLOAD_STYLE;
+        const Icon = style.icon;
+        const hosts = r.hosts && r.hosts.length > 0 ? r.hosts.join(', ') : '';
+        return (
+          <span
+            key={j}
+            title={`${r.kind} ${r.name}${hosts ? ` (${hosts})` : ''}`}
+            className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full w-fit max-w-xs ${style.cls}`}
+          >
+            <Icon className="w-3 h-3 shrink-0" />
+            <span className="truncate">
+              <span className="opacity-70">{r.kind}</span> {r.name}
+              {hosts && <span className="opacity-70"> · {hosts}</span>}
+            </span>
+          </span>
+        );
+      })}
+      {cert.used_by_truncated ? (
+        <span className="text-xs text-slate-400">+{cert.used_by_truncated} more</span>
+      ) : null}
     </div>
   );
 }
