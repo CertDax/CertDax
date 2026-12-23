@@ -1485,7 +1485,7 @@ function UsedBy({ cert }: { cert: K8sManagedCert }) {
     : (cert.ingresses || []).map((name) => ({ kind: 'Ingress', name, hosts: null }));
   if (refs.length === 0) return <span className="text-slate-400">-</span>;
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1 min-w-[18rem]">
       {refs.map((r, j) => {
         const style = USAGE_STYLE[r.kind] || WORKLOAD_STYLE;
         const Icon = style.icon;
@@ -1494,10 +1494,10 @@ function UsedBy({ cert }: { cert: K8sManagedCert }) {
           <span
             key={j}
             title={`${r.kind} ${r.name}${hosts ? ` (${hosts})` : ''}`}
-            className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full w-fit max-w-xs ${style.cls}`}
+            className={`inline-flex items-start gap-1 text-xs font-medium px-2 py-0.5 rounded-xl w-fit max-w-full ${style.cls}`}
           >
-            <Icon className="w-3 h-3 shrink-0" />
-            <span className="truncate">
+            <Icon className="w-3 h-3 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">
               <span className="opacity-70">{r.kind}</span> {r.name}
               {hosts && <span className="opacity-70"> · {hosts}</span>}
             </span>
