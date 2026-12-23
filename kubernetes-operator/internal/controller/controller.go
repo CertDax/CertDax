@@ -81,7 +81,10 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		} else {
 			controllerutil.RemoveFinalizer(&certCR, CleanupFinalizer)
 		}
-		if err := r.Patch(ctx, &certCR, client.MergeFrom(base)); err != nil {
+		if err := r.patchFinalizers(ctx, &certCR, base); err != nil {
+			if errors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			return ctrl.Result{}, err
 		}
 	}
@@ -836,8 +839,26 @@ func (r *CertDaxCertificateReconciler) finishDelete(ctx context.Context, cr *cer
 	}
 	base := cr.DeepCopy()
 	controllerutil.RemoveFinalizer(cr, CleanupFinalizer)
-	if err := r.Patch(ctx, cr, client.MergeFrom(base)); err != nil && !errors.IsNotFound(err) {
-		return ctrl.Result{}, err
+	if err := r.patchFinalizers(ctx, cr, base); err != nil {
+		switch {
+		case errors.IsNotFound(err):
+		case errors.IsConflict(err):
+			// Changed meanwhile, e.g. the garbage collector dropped its
+			// foregroundDeletion finalizer: retry with the current object.
+			// The CertDax delete above is idempotent (a 404 counts as done).
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		default:
+			return ctrl.Result{}, err
+		}
 	}
 	return ctrl.Result{}, nil
+}
+
+// patchFinalizers writes cr's finalizer list. A merge patch replaces the
+// whole list, so it is sent with the resourceVersion: a stale copy then gives
+// a conflict instead of putting back a finalizer someone else removed (the API
+// server refuses that with "no new finalizers can be added if the object is
+// being deleted").
+func (r *CertDaxCertificateReconciler) patchFinalizers(ctx context.Context, cr, base *certdaxv1alpha1.CertDaxCertificate) error {
+	return r.Patch(ctx, cr, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
