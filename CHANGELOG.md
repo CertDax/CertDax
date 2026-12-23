@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.11.2 — 2026-12-23
+
+### 🐛 Fixes
+- fix(acme): publish all dns-01 challenges together, add TXT values (c8501e2)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.11.2 (0515a60)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.11.1...v7.11.2)
+
+---
+
+
 ## v7.11.1 — 2026-12-22
 
 ### 🐛 Fixes
