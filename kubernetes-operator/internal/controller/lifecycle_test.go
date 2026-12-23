@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	certdaxv1alpha1 "github.com/certdax/kubernetes-operator/api/v1alpha1"
 	certdaxclient "github.com/certdax/kubernetes-operator/internal/certdax"
@@ -242,6 +244,56 @@ func TestDeletePolicyDeleteRemovesRequestedCertificate(t *testing.T) {
 	err := c.Get(context.Background(), req.NamespacedName, &certdaxv1alpha1.CertDaxCertificate{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("resource should be gone after the finalizer, got %v", err)
+	}
+}
+
+// Foreground deletion of an owner (e.g. a VM) puts foregroundDeletion on the
+// resource and the garbage collector removes it again. Releasing our finalizer
+// from a copy read before that must not re-add it: it has to retry quietly.
+func TestStaleCopyDuringForegroundDeletionRetries(t *testing.T) {
+	cr := requested("acme", acmeReq, map[string]string{AnnCertificateID: "7", AnnCertificateType: "acme"})
+	cr.Annotations[AnnRequestHash] = RequestHash(&cr.Spec)
+	cr.Spec.DeletePolicy = DeletePolicyDelete
+	cr.Finalizers = []string{CleanupFinalizer, "foregroundDeletion"}
+	r, c := newReconciler(t, nil, cr)
+	api := newFakeAPI(t, r)
+	api.issue("acme/7")
+	ctx := context.Background()
+	if err := c.Delete(ctx, readCert(t, c)); err != nil {
+		t.Fatal(err)
+	}
+	stale := readCert(t, c)
+	gc := readCert(t, c)
+	gc.Finalizers = []string{CleanupFinalizer}
+	if err := c.Update(ctx, gc); err != nil {
+		t.Fatal(err)
+	}
+
+	served := false
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if o, ok := obj.(*certdaxv1alpha1.CertDaxCertificate); ok && !served {
+				served = true
+				stale.DeepCopyInto(o)
+				return nil
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+	res, err := r.Reconcile(ctx, req)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("a stale copy must give a quiet retry, got %v %v", res, err)
+	}
+	if got := readCert(t, c); fmt.Sprint(got.Finalizers) != "[certdax.com/cleanup]" {
+		t.Fatalf("the removed finalizer must not come back, got %v", got.Finalizers)
+	}
+
+	reconcileOK(t, r)
+	if err := c.Get(ctx, req.NamespacedName, &certdaxv1alpha1.CertDaxCertificate{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("resource should be gone after the retry, got %v", err)
+	}
+	if fmt.Sprint(api.deletes) != "[acme/7 acme/7]" {
+		t.Fatalf("expected the (idempotent) delete on both attempts, got %v", api.deletes)
 	}
 }
 
