@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.12.1 — 2026-12-23
+
+### 🐛 Fixes
+- fix(agent): keep trusting the configured CA chain for Vault calls (71c34d3)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.12.1 (e4ee795)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.12.0...v7.12.1)
+
+---
+
+
 ## v7.12.0 — 2026-12-23
 
 ### ✨ Features
