@@ -354,6 +354,25 @@ ACME_LOCATIONS=/etc/nginx/snippets/acme-locations.conf
 #     Agent / k8s-operator endpoints return 421 here — those paths
 #     require mTLS and are only available on the 8443 listener with
 #     the internal CertDax CA.
+# Security headers for the reverse-proxy listener. Rendered as a separate
+# snippet because an add_header inside a location{} drops ALL
+# server-level add_header directives: every location in http-mode.conf
+# that sets its own header includes this file again, so the anti-framing
+# headers (X-Frame-Options DENY + CSP frame-ancestors 'none') are on
+# every response and the dashboard can never be embedded in an iframe
+# on another site (clickjacking / phishing). No HSTS here: TLS is
+# terminated by the upstream proxy, which owns that header for its
+# domain.
+PROXY_SECURITY_HEADERS=/etc/nginx/snippets/proxy-security-headers.conf
+cat > "$PROXY_SECURITY_HEADERS" <<'EOF'
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header X-XSS-Protection "1; mode=block" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+EOF
+
 HTTP_MODE=/etc/nginx/snippets/http-mode.conf
 case "$(echo "$BEHIND_REVERSE_PROXY" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on)
@@ -365,12 +384,9 @@ include /etc/nginx/snippets/resolver.conf;
 
 set $real_scheme https;
 
-# Security headers
-add_header X-Content-Type-Options "nosniff" always;
-add_header X-Frame-Options "SAMEORIGIN" always;
-add_header X-XSS-Protection "1; mode=block" always;
-add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+# Security headers (see PROXY_SECURITY_HEADERS above). Locations below
+# that set their own add_header include the same file again.
+include /etc/nginx/snippets/proxy-security-headers.conf;
 
 gzip on;
 gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript image/svg+xml;
@@ -479,6 +495,7 @@ location /openbao/ {
 location = /manifest.webmanifest {
     default_type application/manifest+json;
     add_header Cache-Control "no-cache";
+    include /etc/nginx/snippets/proxy-security-headers.conf;
 }
 
 # ES module assets (.mjs — e.g. the pdf.js worker). Served as JavaScript
@@ -488,11 +505,13 @@ location ~* \.mjs$ {
     default_type application/javascript;
     expires 1y;
     add_header Cache-Control "public, immutable";
+    include /etc/nginx/snippets/proxy-security-headers.conf;
 }
 
 location /assets/ {
     expires 1y;
     add_header Cache-Control "public, immutable";
+    include /etc/nginx/snippets/proxy-security-headers.conf;
 }
 
 location / {
@@ -500,6 +519,7 @@ location / {
     add_header Cache-Control "no-cache, no-store, must-revalidate" always;
     add_header Pragma "no-cache" always;
     add_header Expires "0" always;
+    include /etc/nginx/snippets/proxy-security-headers.conf;
 }
 EOF
         ;;
