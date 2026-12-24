@@ -16,9 +16,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -46,9 +48,67 @@ func SanitizeSecretName(name string) string {
 // CertDaxCertificateReconciler reconciles a CertDaxCertificate object.
 type CertDaxCertificateReconciler struct {
 	client.Client
+	// APIReader reads straight from the API server. The manager's cache only
+	// holds Secrets labelled ManagedByLabel=ManagedByValue (see CacheOptions),
+	// so a Secret the operator has not labelled yet (a keystore password
+	// Secret, or a TLS Secret taken over from another tool) is read here.
+	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	CertDaxAPI  *certdaxclient.Client
 	DefaultSync time.Duration
+}
+
+// Label the operator puts on every Secret it writes; its cache holds only these.
+const (
+	ManagedByLabel = "app.kubernetes.io/managed-by"
+	ManagedByValue = "certdax-operator"
+)
+
+// secretReader is the uncached reader in the manager, the client in tests.
+func (r *CertDaxCertificateReconciler) secretReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+// CacheOptions limits the manager's Secret cache to the operator's own
+// Secrets. Without it controller-runtime caches every Secret in the cluster
+// (Owns(&corev1.Secret{})), which outgrew a 128Mi memory limit in a cluster
+// with a few hundred Secrets.
+func CacheOptions(namespace string) cache.Options {
+	opts := cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Secret{}: {Label: labels.SelectorFromSet(labels.Set{ManagedByLabel: ManagedByValue})},
+		},
+	}
+	if namespace != "" {
+		opts.DefaultNamespaces = map[string]cache.Config{namespace: {}}
+	}
+	return opts
+}
+
+// mergeLabels keeps labels other tools put on a Secret and overlays the
+// operator's own.
+func mergeLabels(existing, own map[string]string) map[string]string {
+	out := make(map[string]string, len(existing)+len(own))
+	for k, v := range existing {
+		out[k] = v
+	}
+	for k, v := range own {
+		out[k] = v
+	}
+	return out
+}
+
+// labelsCurrent reports whether every label the operator wants is on the Secret.
+func labelsCurrent(have, want map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // Reconcile fetches the certificate from CertDax and creates/updates the TLS secret.
@@ -259,8 +319,10 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	// Check if the secret already exists
+	// Read directly: a Secret without the operator's label is not in the
+	// cache, and "not found" would make the operator try to create it.
 	existingSecret := &corev1.Secret{}
-	err = r.Get(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}, existingSecret)
+	err = r.secretReader().Get(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}, existingSecret)
 	secretExists := err == nil
 
 	// tls.crt: for ACME the leaf plus the intermediates (full chain), as web
@@ -295,14 +357,15 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	// Apply labels
-	secret.Labels = map[string]string{
-		"app.kubernetes.io/managed-by": "certdax-operator",
-		"certdax.com/certificate-id":   fmt.Sprintf("%d", certID),
-		"certdax.com/certificate-type": currentType,
-	}
+	secret.Labels = map[string]string{}
 	for k, v := range certCR.Spec.SecretLabels {
 		secret.Labels[k] = v
 	}
+	// The operator's own labels last: a secretLabels entry must not hide the
+	// Secret from the operator's label-filtered cache.
+	secret.Labels[ManagedByLabel] = ManagedByValue
+	secret.Labels["certdax.com/certificate-id"] = fmt.Sprintf("%d", certID)
+	secret.Labels["certdax.com/certificate-type"] = currentType
 
 	// Apply annotations
 	secret.Annotations = map[string]string{
@@ -344,6 +407,9 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 				string(existingSecret.Data[TruststoreP12Key]) == string(secret.Data[TruststoreP12Key]) &&
 				existingSecret.Annotations[PKCS12ProfileAnnot] == secret.Annotations[PKCS12ProfileAnnot]
 		}
+		// A missing label is a change too: without it the Secret stays
+		// invisible to the operator's cache and watch.
+		unchanged = unchanged && labelsCurrent(existingSecret.Labels, secret.Labels)
 		if unchanged {
 			logger.V(1).Info("TLS secret already up to date, skipping update", "secret", secret.Name, "namespace", secret.Namespace)
 		} else {
@@ -367,7 +433,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 					"secret", secret.Name, "namespace", secret.Namespace, "newType", secret.Type)
 			} else {
 				existingSecret.Data = secret.Data
-				existingSecret.Labels = secret.Labels
+				existingSecret.Labels = mergeLabels(existingSecret.Labels, secret.Labels)
 				existingSecret.Annotations = secret.Annotations
 				if secretNamespace == certCR.Namespace {
 					existingSecret.OwnerReferences = secret.OwnerReferences
