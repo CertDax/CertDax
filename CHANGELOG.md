@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.13.5 — 2026-12-24
+
+### 🐛 Fixes
+- fix(operator): cache only the operator's own Secrets (7d7586b)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.13.5 (64b88de)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.13.4...v7.13.5)
+
+---
+
+
 ## v7.13.4 — 2026-12-23
 
 ### 🐛 Fixes
