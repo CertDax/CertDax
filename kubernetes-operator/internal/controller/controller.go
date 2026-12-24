@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -56,6 +57,12 @@ type CertDaxCertificateReconciler struct {
 	Scheme      *runtime.Scheme
 	CertDaxAPI  *certdaxclient.Client
 	DefaultSync time.Duration
+	// BindingKey signs the certificate IDs the operator writes on resources
+	// (see binding.go). Empty: a random key for this process.
+	BindingKey []byte
+	// Policy: where spec.certificateId and spec.secretNamespace are allowed.
+	Policy  Policy
+	keyOnce sync.Once
 }
 
 // Label the operator puts on every Secret it writes; its cache holds only these.
@@ -149,6 +156,18 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 
+	// Which certificate and which namespace this resource may use
+	if certCR.Spec.CertificateID != 0 && !r.specIDAllowed(&certCR) {
+		return r.refuse(ctx, &certCR, ReasonCertificateIDNotAllowed, fmt.Sprintf(
+			"spec.certificateId is not allowed in namespace %s: a cluster administrator can allow it (security.certificateIdNamespaces in the operator's Helm values), or deploy the certificate from the CertDax dashboard",
+			certCR.Namespace), 0)
+	}
+	if !r.secretNamespaceAllowed(&certCR) {
+		return r.refuse(ctx, &certCR, ReasonSecretNamespaceDenied, fmt.Sprintf(
+			"spec.secretNamespace %s is not allowed: a cluster administrator can allow it (security.secretNamespaces in the operator's Helm values)",
+			certCR.Spec.SecretNamespace), 0)
+	}
+
 	// Determine sync interval
 	syncInterval := r.DefaultSync
 	if certCR.Spec.SyncInterval != "" {
@@ -160,14 +179,13 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// ---- Certificate request flow ----
 	// If certificateId is 0 and a request block is provided, ask the backend
 	// to create a new certificate first.
-	// The annotation is written first and survives status conflicts, so it
-	// wins over the status (which can lag after a certificate switch).
+	// The signed annotation is written first and survives status conflicts,
+	// so it wins over the status (which can lag after a certificate switch).
+	// An annotation without a valid signature is never used (binding.go).
 	certID := certCR.Spec.CertificateID
+	trustedType := certCR.Spec.Type
 	if certID == 0 {
-		certID = annotationInt(&certCR, AnnCertificateID)
-	}
-	if certID == 0 && certCR.Status.CertificateID != 0 {
-		certID = certCR.Status.CertificateID
+		certID, trustedType, _ = r.currentID(ctx, &certCR)
 	}
 	justRequested := false
 
@@ -209,6 +227,7 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		latest.Annotations[AnnCertificateID] = fmt.Sprintf("%d", certID)
 		latest.Annotations[AnnCertificateType] = certCR.Spec.Type
+		latest.Annotations[AnnCertificateIDSig] = Sign(r.bindingKey(), latest, slotCurrent, certCR.Spec.Type, certID)
 		latest.Annotations[AnnRequestHash] = RequestHash(&certCR.Spec)
 		if err := r.Update(ctx, latest); err != nil {
 			logger.Error(err, "Failed to save certificate-id annotation")
@@ -238,8 +257,8 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// Type of the certificate currently in the Secret: a changed request can
 	// switch type (e.g. private CA -> ACME) only once the new one is issued.
 	currentType := certCR.Spec.Type
-	if t := certCR.Annotations[AnnCertificateType]; t != "" && certCR.Spec.CertificateID == 0 && !justRequested {
-		currentType = t
+	if certCR.Spec.CertificateID == 0 && !justRequested {
+		currentType = trustedType
 	}
 
 	// A changed request block orders a new certificate; the current one is
@@ -324,6 +343,12 @@ func (r *CertDaxCertificateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	existingSecret := &corev1.Secret{}
 	err = r.secretReader().Get(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}, existingSecret)
 	secretExists := err == nil
+	if secretExists {
+		wantTLS := !(certResp.IsCA || certResp.PrivateKeyPEM == "")
+		if why := secretTakeoverRefusal(existingSecret, &certCR, wantTLS); why != "" {
+			return r.refuse(ctx, &certCR, ReasonSecretNotOwned, why, time.Minute)
+		}
+	}
 
 	// tls.crt: for ACME the leaf plus the intermediates (full chain), as web
 	// and mail servers serve tls.crt as-is and clients need the intermediate.
@@ -692,6 +717,16 @@ func annotationInt(cr *certdaxv1alpha1.CertDaxCertificate, key string) int {
 	return n
 }
 
+// refuse marks the resource not ready with reason and msg and stops; after
+// requeue if > 0 (a condition that can clear by itself), else on the next change.
+func (r *CertDaxCertificateReconciler) refuse(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate, reason, msg string, requeue time.Duration) (ctrl.Result, error) {
+	if cr.Status.Message != msg || cr.Status.Ready {
+		log.FromContext(ctx).Info("CertDaxCertificate refused", "name", cr.Name, "namespace", cr.Namespace, "reason", reason, "message", msg)
+		r.updateStatusWithReason(ctx, cr, false, msg, "", "", reason)
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
 func joinNotice(a, b string) string {
 	if a == "" {
 		return b
@@ -757,8 +792,8 @@ func (r *CertDaxCertificateReconciler) followRequestChange(
 		return "", false
 	}
 
-	pendingID := annotationInt(cr, AnnPendingID)
-	if cr.Annotations[AnnPendingHash] != want {
+	pendingID := r.pendingID(cr)
+	if cr.Annotations[AnnPendingHash] != want || pendingID == 0 {
 		if pendingID != 0 {
 			r.discardPending(ctx, cr) // ordered for an earlier change
 		}
@@ -774,9 +809,10 @@ func (r *CertDaxCertificateReconciler) followRequestChange(
 		}
 		pendingID = resp.ID
 		if err := r.patchAnnotations(ctx, cr, map[string]string{
-			AnnPendingID:   strconv.Itoa(pendingID),
-			AnnPendingType: cr.Spec.Type,
-			AnnPendingHash: want,
+			AnnPendingID:    strconv.Itoa(pendingID),
+			AnnPendingType:  cr.Spec.Type,
+			AnnPendingHash:  want,
+			AnnPendingIDSig: Sign(r.bindingKey(), cr, slotPending, cr.Spec.Type, pendingID),
 		}); err != nil {
 			logger.Error(err, "Failed to record the pending certificate")
 		}
@@ -794,12 +830,14 @@ func (r *CertDaxCertificateReconciler) followRequestChange(
 	// Issued: switch over.
 	oldID, oldType := *certID, *currentType
 	if err := r.patchAnnotations(ctx, cr, map[string]string{
-		AnnCertificateID:   strconv.Itoa(pendingID),
-		AnnCertificateType: cr.Spec.Type,
-		AnnRequestHash:     want,
-		AnnPendingID:       "",
-		AnnPendingType:     "",
-		AnnPendingHash:     "",
+		AnnCertificateID:    strconv.Itoa(pendingID),
+		AnnCertificateType:  cr.Spec.Type,
+		AnnCertificateIDSig: Sign(r.bindingKey(), cr, slotCurrent, cr.Spec.Type, pendingID),
+		AnnRequestHash:      want,
+		AnnPendingID:        "",
+		AnnPendingType:      "",
+		AnnPendingHash:      "",
+		AnnPendingIDSig:     "",
 	}); err != nil {
 		logger.Error(err, "Failed to switch to the new certificate")
 		return "Switching to the new certificate failed; retrying", true
@@ -818,8 +856,9 @@ func (r *CertDaxCertificateReconciler) followRequestChange(
 // discardPending forgets a pending certificate (and removes it from CertDax
 // with deletePolicy Delete).
 func (r *CertDaxCertificateReconciler) discardPending(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate) {
-	id, typ := annotationInt(cr, AnnPendingID), cr.Annotations[AnnPendingType]
-	_ = r.patchAnnotations(ctx, cr, map[string]string{AnnPendingID: "", AnnPendingType: "", AnnPendingHash: ""})
+	// Only a signed pending ID is removed from CertDax; a forged one is just dropped.
+	id, typ := r.pendingID(cr), cr.Annotations[AnnPendingType]
+	_ = r.patchAnnotations(ctx, cr, map[string]string{AnnPendingID: "", AnnPendingType: "", AnnPendingHash: "", AnnPendingIDSig: ""})
 	if id != 0 && typ != "" && cr.Spec.DeletePolicy == DeletePolicyDelete {
 		if err := r.deleteInCertDax(ctx, cr, typ, id); err != nil {
 			log.FromContext(ctx).Error(err, "Removing the abandoned certificate from CertDax failed", "certificateId", id)
@@ -884,16 +923,13 @@ func (r *CertDaxCertificateReconciler) deleteInCertDax(ctx context.Context, cr *
 func (r *CertDaxCertificateReconciler) finishDelete(ctx context.Context, cr *certdaxv1alpha1.CertDaxCertificate) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	var errs []error
-	curType := cr.Annotations[AnnCertificateType]
-	if curType == "" {
-		curType = cr.Spec.Type
-	}
-	// Only what this resource requested (annotation), never an id given in
-	// spec.certificateId.
-	if err := r.deleteInCertDax(ctx, cr, curType, annotationInt(cr, AnnCertificateID)); err != nil {
+	// Only what this resource requested (signed annotation or status), never
+	// an id given in spec.certificateId or written into an annotation by hand.
+	curID, curType := TrustedCertificate(r.bindingKey(), cr)
+	if err := r.deleteInCertDax(ctx, cr, curType, curID); err != nil {
 		errs = append(errs, err)
 	}
-	if err := r.deleteInCertDax(ctx, cr, cr.Annotations[AnnPendingType], annotationInt(cr, AnnPendingID)); err != nil {
+	if err := r.deleteInCertDax(ctx, cr, cr.Annotations[AnnPendingType], r.pendingID(cr)); err != nil {
 		errs = append(errs, err)
 	}
 	if len(errs) > 0 && time.Since(cr.DeletionTimestamp.Time) < 10*time.Minute {

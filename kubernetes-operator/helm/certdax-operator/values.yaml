@@ -94,6 +94,21 @@ clusterName: ""
 # Leave empty to watch all namespaces
 watchNamespace: ""
 
+# Who may use which certificate (v7.14.0+). The operator's API key can read
+# every certificate in CertDax, private key included, so a CertDaxCertificate
+# only gets a certificate the operator requested for it, or one deployed from
+# the CertDax dashboard. The operator signs those IDs with a key in the Secret
+# <fullname>-binding-key (created on first start, keep it in your backups;
+# when lost, resources are signed again from their status).
+security:
+  # Namespaces where a CertDaxCertificate may name an existing CertDax
+  # certificate by hand (spec.certificateId). ["*"] = all namespaces, as
+  # before v7.14.0. Empty = none: use a request block or the dashboard.
+  certificateIdNamespaces: []
+  # Namespaces a CertDaxCertificate may write its Secret to with
+  # spec.secretNamespace, besides its own. ["*"] = all. Empty = none.
+  secretNamespaces: []
+
 serviceAccount:
   create: true
   name: ""

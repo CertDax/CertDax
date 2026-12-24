@@ -50,6 +50,10 @@ var version = "dev"
 
 var scheme = k8sruntime.NewScheme()
 
+// bindingKey signs the certificate IDs the operator puts on resources
+// (internal/controller/binding.go). Loaded at startup.
+var bindingKey []byte
+
 // Cluster external IP discovery is cached to avoid hitting the external
 // service on every heartbeat. The value is refreshed periodically.
 var (
@@ -164,6 +168,31 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Binding key: signs the certificate IDs on resources, so a resource can
+	// never pick another certificate by editing an annotation. Kept in a
+	// Secret next to the operator; created on first start.
+	keySecret := strings.TrimSpace(os.Getenv("CERTDAX_BINDING_KEY_SECRET"))
+	if keySecret == "" {
+		keySecret = "certdax-operator-binding-key"
+	}
+	if podNS := os.Getenv("POD_NAMESPACE"); podNS != "" {
+		direct, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
+		if err == nil {
+			bindingKey, err = controller.LoadBindingKey(context.Background(), direct, direct, podNS, keySecret)
+		}
+		if err != nil {
+			setupLog.Error(err, "Unable to load the binding key", "secret", podNS+"/"+keySecret)
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("POD_NAMESPACE not set: the binding key only lives in this process; resources are signed again from their status after a restart")
+		bindingKey = controller.RandomKey()
+	}
+	policy := controller.Policy{
+		CertificateIDNamespaces: controller.ParseNamespaceList(os.Getenv("CERTDAX_CERTIFICATE_ID_NAMESPACES")),
+		SecretNamespaces:        controller.ParseNamespaceList(os.Getenv("CERTDAX_SECRET_NAMESPACES")),
+	}
+
 	// Set up the CertDax API client. CERTDAX_CA_BUNDLE (a file or inline PEM)
 	// is trusted on top of the system roots, so the API can sit behind an
 	// internal CA in token mode too, not only with Vault enrolment.
@@ -192,6 +221,8 @@ func main() {
 		Scheme:      mgr.GetScheme(),
 		CertDaxAPI:  certdaxClient,
 		DefaultSync: defaultSync,
+		BindingKey:  bindingKey,
+		Policy:      policy,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Unable to create controller")
@@ -212,6 +243,8 @@ func main() {
 		"apiURL", apiURL,
 		"syncInterval", defaultSync.String(),
 		"version", version,
+		"certificateIdNamespaces", policy.CertificateIDNamespaces,
+		"secretNamespaces", policy.SecretNamespaces,
 	)
 
 	// Heartbeat goroutine — re-uses the enrolment result captured above
@@ -483,13 +516,39 @@ func reconcileDesiredCertificates(k8sClient client.Client, watchNamespace string
 		return
 	}
 
-	// Track existing deployment IDs in cluster
+	// Track existing deployment IDs in cluster. Labels can be copied: a CR
+	// only counts for a desired deployment at the namespace and name the
+	// operator gives it.
 	existingIDs := make(map[int]certdaxv1alpha1.CertDaxCertificate)
 	for _, cr := range certList.Items {
 		if idStr, ok := cr.Labels["certdax.com/deployment-id"]; ok {
 			if id, err := strconv.Atoi(idStr); err == nil {
+				if d, wanted := desiredByID[id]; wanted && (cr.Namespace != deploymentNamespace(d) || cr.Name != deploymentCRName(id)) {
+					continue
+				}
 				existingIDs[id] = cr
 			}
+		}
+	}
+
+	// Dashboard deployments name their certificate in spec.certificateId:
+	// sign it (and put it back if someone changed it), so the reconciler
+	// accepts it whatever the certificateIdNamespaces policy says.
+	for id, cr := range existingIDs {
+		d, wanted := desiredByID[id]
+		if !wanted {
+			continue
+		}
+		cr := cr
+		if cr.Spec.CertificateID != d.CertificateID || cr.Spec.Type != d.Type {
+			cr.Spec.CertificateID, cr.Spec.Type = d.CertificateID, d.Type
+			if err := k8sClient.Update(ctx, &cr); err != nil {
+				logger.Error(err, "Failed to restore the dashboard certificate on CertDaxCertificate", "name", cr.Name, "namespace", cr.Namespace)
+				continue
+			}
+		}
+		if !controller.SpecIDSigned(bindingKey, &cr) {
+			signDashboardCR(ctx, k8sClient, &cr, logger)
 		}
 	}
 
@@ -498,11 +557,8 @@ func reconcileDesiredCertificates(k8sClient client.Client, watchNamespace string
 		if _, exists := existingIDs[id]; exists {
 			continue
 		}
-		ns := d.Namespace
-		if ns == "" {
-			ns = "default"
-		}
-		crName := fmt.Sprintf("cdx-deploy-%d", id)
+		ns := deploymentNamespace(d)
+		crName := deploymentCRName(id)
 
 		cr := &certdaxv1alpha1.CertDaxCertificate{
 			ObjectMeta: metav1.ObjectMeta{
@@ -529,6 +585,7 @@ func reconcileDesiredCertificates(k8sClient client.Client, watchNamespace string
 			logger.Error(err, "Failed to create CertDaxCertificate from dashboard", "name", crName, "namespace", ns)
 		} else {
 			logger.Info("Created CertDaxCertificate from dashboard", "name", crName, "namespace", ns, "certificateId", d.CertificateID)
+			signDashboardCR(ctx, k8sClient, cr, logger)
 		}
 	}
 
@@ -546,6 +603,39 @@ func reconcileDesiredCertificates(k8sClient client.Client, watchNamespace string
 			logger.Info("Deleted CertDaxCertificate removed from dashboard", "name", cr.Name, "namespace", cr.Namespace)
 		}
 	}
+}
+
+func deploymentNamespace(d certdax.DesiredCertificate) string {
+	if d.Namespace == "" {
+		return "default"
+	}
+	return d.Namespace
+}
+
+func deploymentCRName(id int) string { return fmt.Sprintf("cdx-deploy-%d", id) }
+
+// signDashboardCR marks spec.certificateId of a dashboard CR as set by the operator.
+func signDashboardCR(ctx context.Context, k8sClient client.Client, cr *certdaxv1alpha1.CertDaxCertificate, logger logr.Logger) {
+	base := cr.DeepCopy()
+	if cr.Annotations == nil {
+		cr.Annotations = map[string]string{}
+	}
+	for k, v := range controller.SignSpec(bindingKey, cr) {
+		cr.Annotations[k] = v
+	}
+	if err := k8sClient.Patch(ctx, cr, client.MergeFrom(base)); err != nil {
+		logger.Error(err, "Failed to sign the dashboard CertDaxCertificate", "name", cr.Name, "namespace", cr.Namespace)
+	}
+}
+
+// resolvedCertificateID is the certificate a CR serves: spec.certificateId,
+// else the signed annotation or the status. Never an unsigned annotation.
+func resolvedCertificateID(cr *certdaxv1alpha1.CertDaxCertificate) int {
+	if cr.Spec.CertificateID != 0 {
+		return cr.Spec.CertificateID
+	}
+	id, _ := controller.TrustedCertificate(bindingKey, cr)
+	return id
 }
 
 // deleteCertificateCRs deletes CertDaxCertificate CRs that have been marked
@@ -577,15 +667,7 @@ func deleteCertificateCRs(k8sClient client.Client, apiReader client.Reader, watc
 		}
 
 		// Resolve cert ID the same way as the heartbeat
-		resolvedID := cr.Spec.CertificateID
-		if resolvedID == 0 {
-			resolvedID = cr.Status.CertificateID
-		}
-		if resolvedID == 0 {
-			if ann, ok := cr.Annotations["certdax.com/certificate-id"]; ok {
-				fmt.Sscanf(ann, "%d", &resolvedID)
-			}
-		}
+		resolvedID := resolvedCertificateID(&cr)
 
 		key := fmt.Sprintf("%d/%s", resolvedID, cr.Spec.Type)
 		if !deleteSet[key] {
@@ -599,8 +681,11 @@ func deleteCertificateCRs(k8sClient client.Client, apiReader client.Reader, watc
 		}
 		secret := &corev1.Secret{}
 		secretKey := client.ObjectKey{Namespace: secretNs, Name: controller.SanitizeSecretName(cr.Spec.SecretName)}
-		// Directly: an unlabelled Secret is not in the operator's cache
-		if err := apiReader.Get(ctx, secretKey, secret); err == nil {
+		// Directly: an unlabelled Secret is not in the operator's cache.
+		// Only a Secret the operator wrote for this certificate is removed.
+		if err := apiReader.Get(ctx, secretKey, secret); err == nil &&
+			secret.Labels[controller.ManagedByLabel] == controller.ManagedByValue &&
+			secret.Labels["certdax.com/certificate-id"] == strconv.Itoa(resolvedID) {
 			if err := k8sClient.Delete(ctx, secret); err != nil && !k8serrors.IsNotFound(err) {
 				logger.Error(err, "Failed to delete TLS secret", "secret", secretKey)
 			} else {
@@ -716,16 +801,8 @@ func buildHeartbeatPayload(k8sClient client.Client, apiReader client.Reader, wat
 			if ns == "" {
 				ns = c.Namespace
 			}
-			// Resolve certificate ID: spec → status → annotation
-			resolvedID := c.Spec.CertificateID
-			if resolvedID == 0 {
-				resolvedID = c.Status.CertificateID
-			}
-			if resolvedID == 0 {
-				if ann, ok := c.Annotations["certdax.com/certificate-id"]; ok {
-					fmt.Sscanf(ann, "%d", &resolvedID)
-				}
-			}
+			// Resolve certificate ID: spec, else signed annotation or status
+			resolvedID := resolvedCertificateID(&c)
 
 			_, isDashboardManaged := c.Labels[dashboardManagedLabel]
 			usedBy, usedByTruncated := used.For(ns + "/" + controller.SanitizeSecretName(c.Spec.SecretName))

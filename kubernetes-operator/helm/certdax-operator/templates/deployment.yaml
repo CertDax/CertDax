@@ -85,6 +85,13 @@ spec:
                   containerName: operator
                   resource: limits.memory
                   divisor: "1"
+            # ---- v7.14.0: certificate binding and policy ----
+            - name: CERTDAX_BINDING_KEY_SECRET
+              value: {{ printf "%s-binding-key" (include "certdax-operator.fullname" .) | quote }}
+            - name: CERTDAX_CERTIFICATE_ID_NAMESPACES
+              value: {{ join "," ((.Values.security).certificateIdNamespaces | default list) | quote }}
+            - name: CERTDAX_SECRET_NAMESPACES
+              value: {{ join "," ((.Values.security).secretNamespaces | default list) | quote }}
             {{- if .Values.vault.enabled }}
             # ---- RFC 0001 §6.3: Vault AppRole + mTLS heartbeat ----
             - name: VAULT_ADDR

@@ -68,6 +68,33 @@ helm install certdax-operator ./helm/certdax-operator \
 
 ## Usage
 
+### Who may use which certificate
+
+The operator's API key can read every certificate in CertDax, private key
+included. Since v7.14.0 a `CertDaxCertificate` therefore cannot pick an
+arbitrary certificate:
+
+- **`request` block (recommended):** the operator requests the certificate
+  and binds its ID to the resource with a signature (annotations
+  `certdax.com/*-sig`, key in the Secret `<release>-binding-key`). Editing or
+  copying the `certdax.com/certificate-id` annotation has no effect.
+- **Deployed from the CertDax dashboard:** allowed everywhere.
+- **`certificateId` written by hand** (the examples below): only in namespaces
+  listed in the Helm value `security.certificateIdNamespaces` (`["*"]` = all,
+  the behaviour before v7.14.0). Elsewhere the resource stays not ready with
+  reason `CertificateIdNotAllowed`.
+- **`secretNamespace`** other than the resource's own namespace: only for
+  namespaces in `security.secretNamespaces` (reason `SecretNamespaceNotAllowed`).
+- An existing Secret is only taken over when it is a `kubernetes.io/tls`
+  Secret not owned by another resource (reason `SecretNotOwned`).
+
+Upgrading with resources that set `certificateId` by hand:
+
+```bash
+helm upgrade certdax-operator certdax/certdax-operator --reuse-values \
+  --set-json 'security.certificateIdNamespaces=["default","web"]'
+```
+
 ### Basic: Self-Signed Certificate
 
 ```yaml
@@ -292,11 +319,11 @@ spec:
 
 | Field              | Type              | Default      | Description                                                |
 |--------------------|-------------------|--------------|------------------------------------------------------------|
-| `certificateId`    | int               | `0`          | Certificate ID in CertDax. Set to `0` with a `request` block to create a new certificate |
+| `certificateId`    | int               | `0`          | Certificate ID in CertDax. Set to `0` with a `request` block to create a new certificate. A hand-written ID needs `security.certificateIdNamespaces` (see [Who may use which certificate](#who-may-use-which-certificate)) |
 | `type`             | string            | `selfsigned` | Certificate type: `selfsigned` or `acme`                   |
 | `request`          | object            | —            | Request block to create a new certificate (see below)      |
 | `secretName`       | string            | *required*   | Name of the TLS secret to create                           |
-| `secretNamespace`  | string            | CR namespace | Override namespace for the secret                          |
+| `secretNamespace`  | string            | CR namespace | Override namespace for the secret; another namespace needs `security.secretNamespaces` |
 | `syncInterval`     | string            | `1h`         | Re-sync interval (Go duration: `30m`, `1h`, `24h`)        |
 | `includeCA`        | bool              | `true`       | Include CA cert in `ca.crt` field of the secret (ACME: the intermediates) |
 | `secretLabels`     | map[string]string | `{}`         | Additional labels for the TLS secret                       |
@@ -409,6 +436,8 @@ kubectl get cdxcert -w
 | `certdax.existingSecret`    | `""`                                       | Existing K8s secret with `api-key`   |
 | `certdax.syncInterval`      | `"1h"`                                     | Default sync interval                |
 | `watchNamespace`            | `""`                                       | Restrict to single namespace         |
+| `security.certificateIdNamespaces` | `[]`                                | Namespaces where `spec.certificateId` may be set by hand; `["*"]` = all |
+| `security.secretNamespaces` | `[]`                                       | Namespaces `spec.secretNamespace` may point to; `["*"]` = all |
 | `image.repository`          | `ghcr.certdax.com/certdax/certdax/operator` | Operator image                      |
 | `image.tag`                 | `""` (= `v<appVersion>`)                   | Image tag; empty follows the chart   |
 | `image.pullPolicy`          | `IfNotPresent`                             | Image pull policy                    |
