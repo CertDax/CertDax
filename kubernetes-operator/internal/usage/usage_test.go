@@ -187,6 +187,26 @@ func TestPods(t *testing.T) {
 	}
 }
 
+func TestCephClusters(t *testing.T) {
+	ix := Index{}
+	ix.AddCephClusters([]unstructured.Unstructured{
+		obj("ceph.rook.io/v1", "CephCluster", "rook-ceph", "rook-ceph", map[string]interface{}{
+			"dashboard": map[string]interface{}{"enabled": true, "ssl": true, "sslCertificateRef": "lab-ceph-tls"},
+		}),
+		// dashboard without its own certificate: nothing
+		obj("ceph.rook.io/v1", "CephCluster", "other", "ceph", map[string]interface{}{
+			"dashboard": map[string]interface{}{"enabled": true},
+		}),
+	})
+	refs, _ := ix.For("rook-ceph/lab-ceph-tls")
+	if got := names(refs); !reflect.DeepEqual(got, []string{"CephCluster rook-ceph/rook-ceph"}) {
+		t.Fatalf("expected the CephCluster, got %v", got)
+	}
+	if len(ix) != 1 {
+		t.Fatalf("a cluster without sslCertificateRef must add nothing, got %v", ix)
+	}
+}
+
 func TestCapAndIngress(t *testing.T) {
 	ix := Index{}
 	ix.AddIngress("Ingress", "web", "site", "site-tls", []string{"b.example", "a.example"})

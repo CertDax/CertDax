@@ -32,6 +32,7 @@ import {
   Network,
   Route,
   Box,
+  Database,
 } from 'lucide-react';
 import api from '../services/api';
 import type { K8sOperator, K8sManagedCert, Certificate, SelfSignedCertificate } from '../types';
@@ -1477,11 +1478,12 @@ const USAGE_STYLE: Record<string, { icon: typeof Globe; cls: string }> = {
   IngressRoute: { icon: Globe, cls: 'text-sky-700 bg-sky-50' },
   Gateway: { icon: Network, cls: 'text-indigo-700 bg-indigo-50' },
   HTTPRoute: { icon: Route, cls: 'text-violet-700 bg-violet-50' },
+  CephCluster: { icon: Database, cls: 'text-amber-700 bg-amber-50' },
 };
 const WORKLOAD_STYLE = { icon: Box, cls: 'text-emerald-700 bg-emerald-50' };
 
-/** "Used by" cell: Ingresses, IngressRoutes, Gateways, HTTPRoutes and
- *  workloads that mount the secret. Older operators only send ingresses. */
+/** "Used by" cell: Ingresses, IngressRoutes, Gateways, HTTPRoutes, Rook
+ *  CephClusters and workloads that mount the secret. Older operators only send ingresses. */
 function UsedBy({ cert }: { cert: K8sManagedCert }) {
   const refs = cert.used_by && cert.used_by.length > 0
     ? cert.used_by
