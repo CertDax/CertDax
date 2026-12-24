@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.14.1 — 2026-12-24
+
+### ✨ Features
+- feat(operator): show Rook CephClusters in "Used by" (8409ee8)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.14.1 (ed26b03)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.14.0...v7.14.1)
+
+---
+
+
 ## v7.14.0 — 2026-12-24
 
 ### ✨ Features
