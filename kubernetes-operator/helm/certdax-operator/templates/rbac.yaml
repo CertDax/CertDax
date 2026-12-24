@@ -36,6 +36,10 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways", "httproutes"]
     verbs: ["get", "list"]
+  # Rook CephClusters (dashboard certificate, for dashboard visibility)
+  - apiGroups: ["ceph.rook.io"]
+    resources: ["cephclusters"]
+    verbs: ["get", "list"]
   # Pods (which workloads mount a managed secret, for dashboard visibility)
   - apiGroups: [""]
     resources: ["pods"]

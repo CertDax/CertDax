@@ -1,7 +1,8 @@
 // Package usage finds the Kubernetes objects that use a TLS secret, for the
 // "Used by" column on the dashboard: Ingresses, Traefik IngressRoutes,
 // Gateway API Gateways (listener certificateRefs) and the HTTPRoutes attached
-// to those listeners, and workloads whose pods mount the secret.
+// to those listeners, Rook CephClusters (dashboard certificate), and workloads
+// whose pods mount the secret.
 package usage
 
 import (
@@ -14,8 +15,8 @@ import (
 
 // Ref is one object that uses a secret.
 type Ref struct {
-	// Kind: Ingress, IngressRoute, Gateway, HTTPRoute, Deployment,
-	// StatefulSet, DaemonSet, Job, CronJob, ReplicaSet or Pod.
+	// Kind: Ingress, IngressRoute, Gateway, HTTPRoute, CephCluster,
+	// Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet or Pod.
 	Kind string `json:"kind"`
 	// Name: namespace/name.
 	Name string `json:"name"`
@@ -211,6 +212,21 @@ func (ix Index) AddIngress(kind, namespace, name, secret string, hosts []string)
 		return
 	}
 	ix.Add(namespace+"/"+secret, Ref{Kind: kind, Name: namespace + "/" + name, Hosts: hosts})
+}
+
+// ---------------------------------------------------------------- Rook Ceph
+
+// AddCephClusters records Rook CephClusters whose dashboard serves the secret
+// (spec.dashboard.sslCertificateRef, a Secret in the cluster's namespace).
+// Rook loads it into the Ceph manager, so no pod mounts it.
+func (ix Index) AddCephClusters(clusters []unstructured.Unstructured) {
+	for _, c := range clusters {
+		secret, _, _ := unstructured.NestedString(c.Object, "spec", "dashboard", "sslCertificateRef")
+		if secret == "" {
+			continue
+		}
+		ix.Add(c.GetNamespace()+"/"+secret, Ref{Kind: "CephCluster", Name: c.GetNamespace() + "/" + c.GetName()})
+	}
 }
 
 // ---------------------------------------------------------------- workloads

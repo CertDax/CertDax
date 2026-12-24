@@ -37,6 +37,17 @@ func CollectGateways(ctx context.Context, r client.Reader, ix Index) {
 	ix.AddGateways(gateways, listGatewayAPI(ctx, r, "HTTPRoute"))
 }
 
+// CollectCephClusters adds Rook CephClusters whose dashboard uses a secret.
+// Without Rook (no CRD) or without RBAC nothing is added.
+func CollectCephClusters(ctx context.Context, r client.Reader, ix Index) {
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(schema.GroupVersionKind{Group: "ceph.rook.io", Version: "v1", Kind: "CephClusterList"})
+	if err := r.List(ctx, l); err != nil {
+		return
+	}
+	ix.AddCephClusters(l.Items)
+}
+
 // CollectPods adds the workloads whose pods mount a managed secret. Only
 // the namespaces that hold managed secrets are listed.
 func CollectPods(ctx context.Context, r client.Reader, certs []certdaxv1alpha1.CertDaxCertificate, ix Index) {

@@ -780,6 +780,7 @@ func buildHeartbeatPayload(k8sClient client.Client, apiReader client.Reader, wat
 	// Gateway API and pods are read uncached (no informers, list only)
 	if apiReader != nil {
 		usage.CollectGateways(ctx, apiReader, used)
+		usage.CollectCephClusters(ctx, apiReader, used)
 	}
 
 	managed, ready, failed, pending := 0, 0, 0, 0
