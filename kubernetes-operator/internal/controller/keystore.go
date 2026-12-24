@@ -71,7 +71,8 @@ func (r *CertDaxCertificateReconciler) keystorePassword(ctx context.Context, cr 
 		key = defaultPasswordKey
 	}
 	var s corev1.Secret
-	if err := r.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: ks.PasswordSecretRef.Name}, &s); err != nil {
+	// Directly: the password Secret is the user's and not in the operator's cache
+	if err := r.secretReader().Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: ks.PasswordSecretRef.Name}, &s); err != nil {
 		return "", fmt.Errorf("password Secret %s: %v", ks.PasswordSecretRef.Name, err)
 	}
 	pw, ok := s.Data[key]

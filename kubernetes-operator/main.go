@@ -25,7 +25,6 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -151,13 +150,12 @@ func main() {
 	namespace := os.Getenv("WATCH_NAMESPACE")
 
 	// Create manager
+	// Cache only the operator's own Secrets (and one namespace if configured);
+	// other Secrets are read directly through the manager's API reader.
 	mgrOptions := ctrl.Options{
 		Scheme:                 scheme,
 		HealthProbeBindAddress: ":8081",
-	}
-	if namespace != "" {
-		// Watch a single namespace if configured
-		mgrOptions.Cache.DefaultNamespaces = map[string]cache.Config{namespace: {}}
+		Cache:                  controller.CacheOptions(namespace),
 	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOptions)
@@ -190,6 +188,7 @@ func main() {
 	// Set up the controller
 	reconciler := &controller.CertDaxCertificateReconciler{
 		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
 		CertDaxAPI:  certdaxClient,
 		DefaultSync: defaultSync,
@@ -401,7 +400,7 @@ func runHeartbeat(heartbeatClient *certdax.Client, k8sClient client.Client, apiR
 
 		// Delete CRs requested via the dashboard
 		if len(hbResp.DeleteCertificates) > 0 {
-			deleteCertificateCRs(k8sClient, watchNamespace, hbResp.DeleteCertificates, logger)
+			deleteCertificateCRs(k8sClient, apiReader, watchNamespace, hbResp.DeleteCertificates, logger)
 		}
 	}
 }
@@ -551,7 +550,7 @@ func reconcileDesiredCertificates(k8sClient client.Client, watchNamespace string
 
 // deleteCertificateCRs deletes CertDaxCertificate CRs that have been marked
 // for deletion via the dashboard (for YAML-created certs).
-func deleteCertificateCRs(k8sClient client.Client, watchNamespace string, toDelete []certdax.DeleteCertificate, logger logr.Logger) {
+func deleteCertificateCRs(k8sClient client.Client, apiReader client.Reader, watchNamespace string, toDelete []certdax.DeleteCertificate, logger logr.Logger) {
 	ctx := context.Background()
 
 	var certList certdaxv1alpha1.CertDaxCertificateList
@@ -600,7 +599,8 @@ func deleteCertificateCRs(k8sClient client.Client, watchNamespace string, toDele
 		}
 		secret := &corev1.Secret{}
 		secretKey := client.ObjectKey{Namespace: secretNs, Name: controller.SanitizeSecretName(cr.Spec.SecretName)}
-		if err := k8sClient.Get(ctx, secretKey, secret); err == nil {
+		// Directly: an unlabelled Secret is not in the operator's cache
+		if err := apiReader.Get(ctx, secretKey, secret); err == nil {
 			if err := k8sClient.Delete(ctx, secret); err != nil && !k8serrors.IsNotFound(err) {
 				logger.Error(err, "Failed to delete TLS secret", "secret", secretKey)
 			} else {
