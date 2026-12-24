@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.14.0 — 2026-12-24
+
+### ✨ Features
+- feat(operator)!: bind certificate IDs to the resource that requested them (e23d322)
+
+### 🏗️ Chores & maintenance
+- chore(release): v7.14.0 (edf0c59)
+
+---
+[Full changelog](https://forgejo.certdax.com/CertDax/CertDax/compare/v7.13.5...v7.14.0)
+
+---
+
+
 ## v7.13.5 — 2026-12-24
 
 ### 🐛 Fixes
