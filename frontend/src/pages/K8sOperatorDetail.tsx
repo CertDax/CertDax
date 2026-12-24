@@ -851,6 +851,9 @@ spec:
               <p className="text-xs text-slate-500 mt-2">
                 The operator will fetch the certificate and create a standard <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">kubernetes.io/tls</code> secret. Use it in any Ingress or Traefik IngressRoute.
               </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Operator v7.14.0+: a hand-written <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">certificateId</code> only works in namespaces listed in the Helm value <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">security.certificateIdNamespaces</code>. Without that, deploy the certificate from this dashboard, or use a <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">request</code> block.
+              </p>
             </div>
 
             {/* Status */}

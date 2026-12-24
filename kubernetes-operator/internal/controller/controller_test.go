@@ -62,8 +62,47 @@ func fakeCertDaxWith(t *testing.T, fetch func(w http.ResponseWriter)) *certdaxcl
 	return certdaxclient.NewClient(srv.URL, "test-key")
 }
 
+// testBindingKey signs the fixtures newReconciler hands over.
+var testBindingKey = []byte("test-binding-key-0123456789abcdef")
+
+// newReconciler models resources this operator version wrote: their
+// certificate-id annotations are signed, and spec.certificateId is allowed in
+// the test namespace (an administrator's allowlist). Policy tests use
+// newReconcilerRaw.
 func newReconciler(t *testing.T, createErr error, objs ...client.Object) (*CertDaxCertificateReconciler, client.Client) {
 	t.Helper()
+	for _, o := range objs {
+		cr, ok := o.(*certdaxv1alpha1.CertDaxCertificate)
+		if !ok {
+			continue
+		}
+		withUID(cr)
+		if id := annotationInt(cr, AnnCertificateID); id != 0 && cr.Annotations[AnnCertificateIDSig] == "" {
+			cr.Annotations[AnnCertificateIDSig] = Sign(testBindingKey, cr, slotCurrent, annotatedType(cr), id)
+		}
+		if id := annotationInt(cr, AnnPendingID); id != 0 && cr.Annotations[AnnPendingIDSig] == "" {
+			cr.Annotations[AnnPendingIDSig] = Sign(testBindingKey, cr, slotPending, cr.Annotations[AnnPendingType], id)
+		}
+	}
+	r, c := newReconcilerRaw(t, createErr, objs...)
+	r.Policy = Policy{CertificateIDNamespaces: []string{"test"}}
+	return r, c
+}
+
+func withUID(cr *certdaxv1alpha1.CertDaxCertificate) {
+	if cr.UID == "" {
+		cr.UID = types.UID("uid-" + cr.Namespace + "-" + cr.Name)
+	}
+}
+
+// newReconcilerRaw takes the objects as they are, with the strict default policy.
+func newReconcilerRaw(t *testing.T, createErr error, objs ...client.Object) (*CertDaxCertificateReconciler, client.Client) {
+	t.Helper()
+	for _, o := range objs {
+		if cr, ok := o.(*certdaxv1alpha1.CertDaxCertificate); ok {
+			withUID(cr)
+		}
+	}
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -86,6 +125,7 @@ func newReconciler(t *testing.T, createErr error, objs ...client.Object) (*CertD
 		Build()
 	return &CertDaxCertificateReconciler{
 		Client: c, Scheme: scheme, CertDaxAPI: fakeCertDax(t), DefaultSync: time.Hour,
+		BindingKey: testBindingKey,
 	}, c
 }
 

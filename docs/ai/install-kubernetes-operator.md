@@ -139,6 +139,12 @@ kubectl get secret webapp-tls -n default -o jsonpath='{.type}'   # kubernetes.io
 Reference the Secret from an Ingress (`spec.tls[].secretName`) or a Traefik
 IngressRoute (`tls.secretName`). Do not print the Secret's data.
 
+Since v7.14.0 a hand-written `certificateId` only works in namespaces listed
+in the Helm value `security.certificateIdNamespaces` (otherwise the resource
+stays not ready, reason `CertificateIdNotAllowed`); prefer deploying the
+certificate from the dashboard, or a `request` block. A `secretNamespace`
+other than the resource's own needs `security.secretNamespaces`.
+
 Other spec fields: `secretNamespace`, `secretLabels`, `secretAnnotations`,
 and `request` (with `certificateId: 0`) to create a new certificate. See
 <https://certdax.com/docs.html#k8s-request-cert>.
